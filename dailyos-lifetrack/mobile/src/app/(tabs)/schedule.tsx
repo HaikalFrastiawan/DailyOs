@@ -132,6 +132,7 @@ export default function ScheduleScreen() {
 
     const start_time = formatTime(startDate);
     const end_time = formatTime(endDate);
+    const today = new Date().toISOString().split('T')[0]; // contoh: "2026-12-19"
 
     try {
       if (editingId) {
@@ -140,6 +141,7 @@ export default function ScheduleScreen() {
           body: JSON.stringify({
             title: title.trim(),
             category,
+            date: today,
             start_time,
             end_time,
           }),
@@ -150,6 +152,7 @@ export default function ScheduleScreen() {
           body: JSON.stringify({
             title: title.trim(),
             category,
+            date: today,
             start_time,
             end_time,
             is_completed: false,
@@ -160,9 +163,10 @@ export default function ScheduleScreen() {
 
       setModalVisible(false);
       await loadBlocks();
-    } catch (e) {
-      Alert.alert('Error', 'Gagal menyimpan jadwal ke server.');
-    }
+   } catch (e: any) {
+  console.log('ERROR SIMPAN JADWAL:', e);
+  Alert.alert('Error', e?.message || 'Gagal menyimpan jadwal ke server.');
+}
   };
 
   const handleToggleComplete = async (item: TimeBlock) => {
