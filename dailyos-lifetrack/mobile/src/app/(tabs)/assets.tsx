@@ -1,5 +1,5 @@
 // src/app/(tabs)/assets.tsx
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -28,12 +28,17 @@ interface VaultItem {
 }
 
 const CATEGORIES = ['Elektronik', 'Kendaraan', 'Dokumen', 'Garansi', 'Lainnya'];
+const FILTER_CATEGORIES = ['Semua', ...CATEGORIES];
 
 export default function AssetsScreen() {
   const [activeTab, setActiveTab] = useState<'assets' | 'documents'>('assets');
   const [assets, setAssets] = useState<VaultItem[]>([]);
   const [docs, setDocs] = useState<VaultItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Search & Filter
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedFilter, setSelectedFilter] = useState('Semua');
 
   // Modal Tambah / Edit
   const [modalVisible, setModalVisible] = useState(false);
@@ -146,7 +151,21 @@ export default function AssetsScreen() {
     ]);
   };
 
-  const currentList = activeTab === 'assets' ? assets : docs;
+  const currentList = useMemo(() => {
+    const source = activeTab === 'assets' ? assets : docs;
+    return source.filter((item) => {
+      const label = (item.name || item.title || '').toLowerCase();
+      const notesText = (item.notes || '').toLowerCase();
+      const cat = item.category || 'Lainnya';
+
+      const matchCat = selectedFilter === 'Semua' || cat === selectedFilter;
+      const matchSearch =
+        !searchQuery.trim() ||
+        label.includes(searchQuery.trim().toLowerCase()) ||
+        notesText.includes(searchQuery.trim().toLowerCase());
+      return matchCat && matchSearch;
+    });
+  }, [activeTab, assets, docs, selectedFilter, searchQuery]);
 
   return (
     <View style={styles.container}>
@@ -203,10 +222,54 @@ export default function AssetsScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* Search Bar */}
+        <View style={styles.searchBox}>
+          <Ionicons name="search-outline" size={18} color="#94A3B8" />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Cari aset, dokumen, atau catatan..."
+            placeholderTextColor="#94A3B8"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery ? (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {/* Filter Kategori Horizontal */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 8 }}
+        >
+          {FILTER_CATEGORIES.map((cat) => (
+            <TouchableOpacity
+              key={cat}
+              style={[
+                styles.catChip,
+                selectedFilter === cat && styles.catChipActive,
+              ]}
+              onPress={() => setSelectedFilter(cat)}
+            >
+              <Text
+                style={[
+                  styles.catChipText,
+                  selectedFilter === cat && styles.catChipTextActive,
+                ]}
+              >
+                {cat}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
         {currentList.length === 0 ? (
           <View style={styles.emptyCard}>
             <Ionicons name="folder-open-outline" size={36} color="#94A3B8" />
-            <Text style={styles.emptyText}>Belum ada data tersimpan.</Text>
+            <Text style={styles.emptyText}>Tidak ada data yang cocok.</Text>
           </View>
         ) : (
           <View style={{ gap: 10 }}>
@@ -376,6 +439,22 @@ const styles = StyleSheet.create({
   tabBtnActive: { backgroundColor: '#FFFFFF' },
   tabText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
   tabTextActive: { color: '#0F172A', fontWeight: '700' },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#0F172A',
+  },
   emptyCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,

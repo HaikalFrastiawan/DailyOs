@@ -1,5 +1,5 @@
 // src/app/(tabs)/finance.tsx
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -12,29 +12,75 @@ import {
   RefreshControl,
   Keyboard,
   TouchableWithoutFeedback,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { apiRequest } from '../../services/api';
 import SwipeableRow from '../../components/SwipeableRow';
 
 interface Transaction {
   id: number;
-  title: string;
+  title?: string;
+  description?: string;
+  note?: string;
+  notes?: string;
+  judul?: string;
+  keterangan?: string;
+  memo?: string;
+  label?: string;
+  name?: string;
   amount: number;
   type: 'INCOME' | 'EXPENSE';
-  category: string;
+  category?: string;
   date?: string;
 }
 
-const CATEGORIES = ['Makan', 'Transport', 'Tagihan', 'Belanja', 'Gaji', 'Lainnya'];
+const EXPENSE_CATEGORIES = ['Makan', 'Transport', 'Tagihan', 'Belanja', 'Kesehatan', 'Lainnya'];
+const INCOME_CATEGORIES = ['Gaji', 'Bonus', 'Freelance', 'Usaha', 'Investasi', 'Lainnya'];
+const FILTER_CATEGORIES = [
+  'Semua',
+  ...Array.from(new Set([...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES])),
+];
+
+const CATEGORY_COLORS: Record<string, string> = {
+  Makan: '#F97316',
+  Transport: '#3B82F6',
+  Tagihan: '#EF4444',
+  Belanja: '#A855F7',
+  Kesehatan: '#EC4899',
+  Gaji: '#10B981',
+  Bonus: '#14B8A6',
+  Freelance: '#06B6D4',
+  Usaha: '#0EA5E9',
+  Investasi: '#6366F1',
+  Lainnya: '#64748B',
+};
+
+function getTxTitle(t: Transaction): string {
+  return (
+    t.title ||
+    t.description ||
+    t.note ||
+    t.notes ||
+    t.judul ||
+    t.keterangan ||
+    t.memo ||
+    t.label ||
+    t.name ||
+    'Tanpa Judul'
+  );
+}
 
 function formatRupiah(num: number): string {
   return 'Rp' + Number(num || 0).toLocaleString('id-ID');
 }
 
 function formatInputRupiah(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
+  const digits = (raw || '').replace(/\D/g, '');
   if (!digits) return '';
   return Number(digits).toLocaleString('id-ID');
 }
@@ -42,6 +88,10 @@ function formatInputRupiah(raw: string): string {
 export default function FinanceScreen() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Search & Filter
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedFilter, setSelectedFilter] = useState('Semua');
 
   // Modal Tambah / Edit
   const [modalVisible, setModalVisible] = useState(false);
@@ -51,9 +101,22 @@ export default function FinanceScreen() {
   const [type, setType] = useState<'INCOME' | 'EXPENSE'>('EXPENSE');
   const [category, setCategory] = useState('Makan');
 
+  const activeCategories = type === 'INCOME' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+
+  const handleTypeChange = (nextType: 'INCOME' | 'EXPENSE') => {
+    setType(nextType);
+    const list = nextType === 'INCOME' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    if (!list.includes(category)) {
+      setCategory(list[0]);
+    }
+  };
+
   const loadTransactions = useCallback(async () => {
     try {
       const data = await apiRequest<Transaction[]>('/transactions');
+      if (data.length > 0) {
+        console.log('DATA TRANSAKSI DARI API:', JSON.stringify(data[0], null, 2));
+      }
       setTransactions(data);
     } catch (e) {
       console.log('Gagal memuat transaksi:', e);
@@ -72,6 +135,7 @@ export default function FinanceScreen() {
     setRefreshing(false);
   };
 
+  // Ringkasan Total
   const totalIncome = transactions
     .filter((t) => t.type === 'INCOME')
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
@@ -79,22 +143,105 @@ export default function FinanceScreen() {
     .filter((t) => t.type === 'EXPENSE')
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
   const balance = totalIncome - totalExpense;
+  const totalFlow = totalIncome + totalExpense;
+  const incomeRatio = totalFlow > 0 ? Math.round((totalIncome / totalFlow) * 100) : 50;
+
+  // Analitik Pengeluaran per Kategori
+  const expenseBreakdown = useMemo(() => {
+    const grouped: Record<string, number> = {};
+    transactions
+      .filter((t) => t.type === 'EXPENSE')
+      .forEach((t) => {
+        const cat = t.category || 'Lainnya';
+        grouped[cat] = (grouped[cat] || 0) + Number(t.amount || 0);
+      });
+
+    return Object.entries(grouped)
+      .map(([cat, amount]) => ({
+        category: cat,
+        amount,
+        percent: totalExpense > 0 ? Math.round((amount / totalExpense) * 100) : 0,
+        color: CATEGORY_COLORS[cat] || '#64748B',
+      }))
+      .sort((a, b) => b.amount - a.amount);
+  }, [transactions, totalExpense]);
+
+  // Data setelah Search & Filter
+  const filteredTransactions = useMemo(() => {
+    return transactions.filter((item) => {
+      const titleText = getTxTitle(item).toLowerCase();
+      const catText = (item.category || 'Lainnya').toLowerCase();
+      const q = searchQuery.trim().toLowerCase();
+
+      const matchCat =
+        selectedFilter === 'Semua' || (item.category || 'Lainnya') === selectedFilter;
+      const matchSearch = !q || titleText.includes(q) || catText.includes(q);
+      return matchCat && matchSearch;
+    });
+  }, [transactions, selectedFilter, searchQuery]);
+
+  // Export CSV (menggunakan expo-file-system/legacy)
+  const handleExportCSV = async () => {
+    if (transactions.length === 0) {
+      Alert.alert('Info', 'Belum ada transaksi untuk diekspor.');
+      return;
+    }
+
+    try {
+      const header = 'ID,Judul,Tipe,Kategori,Nominal,Tanggal\n';
+      const rows = transactions
+        .map((t) => {
+          const safeTitle = String(getTxTitle(t)).replace(/"/g, '""');
+          return `${t.id},"${safeTitle}",${t.type},${t.category || 'Lainnya'},${t.amount || 0},${t.date || ''}`;
+        })
+        .join('\n');
+
+      const csvContent = header + rows;
+      const fileName = `DailyOS_Keuangan_${new Date().toISOString().split('T')[0]}.csv`;
+      const dir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+
+      if (!dir) {
+        Alert.alert('Error', 'Direktori penyimpanan tidak tersedia.');
+        return;
+      }
+
+      const fileUri = `${dir}${fileName}`;
+      await FileSystem.writeAsStringAsync(fileUri, csvContent, {
+        encoding: FileSystem.EncodingType.UTF8,
+      });
+
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: 'text/csv',
+          dialogTitle: 'Export Laporan Keuangan',
+        });
+      } else {
+        Alert.alert('Tersimpan', `File berhasil dibuat di:\n${fileUri}`);
+      }
+    } catch (e: any) {
+      console.log('ERROR EXPORT CSV:', e);
+      Alert.alert('Error', e?.message || 'Gagal mengekspor laporan CSV.');
+    }
+  };
 
   const openAddModal = () => {
     setEditingId(null);
     setTitle('');
     setAmountInput('');
     setType('EXPENSE');
-    setCategory('Makan');
+    setCategory(EXPENSE_CATEGORIES[0]);
     setModalVisible(true);
   };
 
   const openEditModal = (item: Transaction) => {
     setEditingId(item.id);
-    setTitle(item.title);
+    const existingTitle = getTxTitle(item);
+    setTitle(existingTitle === 'Tanpa Judul' ? '' : existingTitle);
     setAmountInput(Number(item.amount || 0).toLocaleString('id-ID'));
     setType(item.type);
-    setCategory(item.category || 'Lainnya');
+    const list = item.type === 'INCOME' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    setCategory(item.category && list.includes(item.category) ? item.category : list[0]);
     setModalVisible(true);
   };
 
@@ -106,8 +253,14 @@ export default function FinanceScreen() {
     }
 
     try {
+      const text = title.trim();
       const payload = {
-        title: title.trim(),
+        title: text,
+        description: text,
+        note: text,
+        notes: text,
+        judul: text,
+        keterangan: text,
         amount: cleanAmount,
         type,
         category,
@@ -165,35 +318,124 @@ export default function FinanceScreen() {
               Geser transaksi ke kanan untuk Edit atau Hapus
             </Text>
           </View>
-          <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
-            <Ionicons name="add" size={22} color="#FFFFFF" />
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity style={styles.exportBtn} onPress={handleExportCSV}>
+              <Ionicons name="download-outline" size={20} color="#0F172A" />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
+              <Ionicons name="add" size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Ringkasan Saldo */}
+        {/* Ringkasan Saldo & Bar Rasio */}
         <View style={styles.summaryCard}>
           <Text style={styles.summaryLabel}>SALDO BERJALAN</Text>
           <Text style={styles.summaryBalance}>{formatRupiah(balance)}</Text>
+
+          <View style={styles.ratioBar}>
+            <View style={[styles.ratioIncome, { flex: incomeRatio }]} />
+            <View style={[styles.ratioExpense, { flex: 100 - incomeRatio }]} />
+          </View>
+
           <View style={styles.summaryRow}>
             <View style={styles.summaryItem}>
-              <Text style={styles.inLabel}>Pemasukan</Text>
+              <Text style={styles.inLabel}>Pemasukan ({incomeRatio}%)</Text>
               <Text style={styles.inValue}>{formatRupiah(totalIncome)}</Text>
             </View>
             <View style={styles.summaryItem}>
-              <Text style={styles.outLabel}>Pengeluaran</Text>
+              <Text style={styles.outLabel}>
+                Pengeluaran ({100 - incomeRatio}%)
+              </Text>
               <Text style={styles.outValue}>{formatRupiah(totalExpense)}</Text>
             </View>
           </View>
         </View>
 
-        {transactions.length === 0 ? (
+        {/* Analitik Pengeluaran per Kategori */}
+        {expenseBreakdown.length > 0 && (
+          <View style={styles.analyticsCard}>
+            <Text style={styles.analyticsTitle}>
+              Analitik Pengeluaran per Kategori
+            </Text>
+            <View style={{ gap: 10, marginTop: 8 }}>
+              {expenseBreakdown.map((item) => (
+                <View key={item.category} style={{ gap: 4 }}>
+                  <View style={styles.breakdownHeader}>
+                    <Text style={styles.breakdownLabel}>{item.category}</Text>
+                    <Text style={styles.breakdownValue}>
+                      {formatRupiah(item.amount)} ({item.percent}%)
+                    </Text>
+                  </View>
+                  <View style={styles.progressBg}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        {
+                          width: `${item.percent}%`,
+                          backgroundColor: item.color,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {/* Search Bar */}
+        <View style={styles.searchBox}>
+          <Ionicons name="search-outline" size={18} color="#94A3B8" />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Cari transaksi atau kategori..."
+            placeholderTextColor="#94A3B8"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery ? (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {/* Filter Kategori Horizontal */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 8 }}
+        >
+          {FILTER_CATEGORIES.map((cat) => (
+            <TouchableOpacity
+              key={cat}
+              style={[
+                styles.catChip,
+                selectedFilter === cat && styles.catChipActive,
+              ]}
+              onPress={() => setSelectedFilter(cat)}
+            >
+              <Text
+                style={[
+                  styles.catChipText,
+                  selectedFilter === cat && styles.catChipTextActive,
+                ]}
+              >
+                {cat}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        {filteredTransactions.length === 0 ? (
           <View style={styles.emptyCard}>
             <Ionicons name="wallet-outline" size={36} color="#94A3B8" />
-            <Text style={styles.emptyText}>Belum ada catatan transaksi.</Text>
+            <Text style={styles.emptyText}>Tidak ada transaksi yang cocok.</Text>
           </View>
         ) : (
           <View style={{ gap: 10 }}>
-            {transactions.map((item) => {
+            {filteredTransactions.map((item) => {
               const isIncome = item.type === 'INCOME';
               return (
                 <SwipeableRow
@@ -216,8 +458,10 @@ export default function FinanceScreen() {
                       />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.cardTitle}>{item.title}</Text>
-                      <Text style={styles.cardMeta}>{item.category}</Text>
+                      <Text style={styles.cardTitle}>{getTxTitle(item)}</Text>
+                      <Text style={styles.cardMeta}>
+                        {item.category || 'Lainnya'}
+                      </Text>
                     </View>
                     <Text
                       style={[
@@ -236,114 +480,127 @@ export default function FinanceScreen() {
         )}
       </ScrollView>
 
-      {/* Modal Tambah / Edit Transaksi */}
+      {/* Modal Tambah / Edit Transaksi (Anti-Tertutup Keyboard) */}
       <Modal
         visible={modalVisible}
         transparent
         animationType="slide"
         onRequestClose={() => setModalVisible(false)}
       >
-        <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContent}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>
-                  {editingId ? 'Edit Transaksi' : 'Catat Transaksi'}
-                </Text>
-                <TouchableOpacity onPress={() => setModalVisible(false)}>
-                  <Ionicons name="close" size={24} color="#64748B" />
-                </TouchableOpacity>
-              </View>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+            <View style={styles.modalBackdrop} />
+          </TouchableWithoutFeedback>
 
-              <View style={styles.typeRow}>
-                <TouchableOpacity
-                  style={[
-                    styles.typeBtn,
-                    type === 'EXPENSE' && styles.typeBtnExpense,
-                  ]}
-                  onPress={() => setType('EXPENSE')}
-                >
-                  <Text
-                    style={[
-                      styles.typeText,
-                      type === 'EXPENSE' && { color: '#FFFFFF' },
-                    ]}
-                  >
-                    Pengeluaran
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.typeBtn,
-                    type === 'INCOME' && styles.typeBtnIncome,
-                  ]}
-                  onPress={() => setType('INCOME')}
-                >
-                  <Text
-                    style={[
-                      styles.typeText,
-                      type === 'INCOME' && { color: '#FFFFFF' },
-                    ]}
-                  >
-                    Pemasukan
-                  </Text>
-                </TouchableOpacity>
-              </View>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingId ? 'Edit Transaksi' : 'Catat Transaksi'}
+              </Text>
+              <TouchableOpacity onPress={() => setModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
 
-              <Text style={styles.label}>Judul</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Contoh: Makan Siang"
-                placeholderTextColor="#94A3B8"
-                value={title}
-                onChangeText={setTitle}
-              />
-
-              <Text style={styles.label}>Nominal (Rp)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="100.000"
-                placeholderTextColor="#94A3B8"
-                keyboardType="numeric"
-                value={amountInput}
-                onChangeText={(txt) => setAmountInput(formatInputRupiah(txt))}
-              />
-
-              <Text style={styles.label}>Kategori</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 8, paddingVertical: 4 }}
+            <View style={styles.typeRow}>
+              <TouchableOpacity
+                style={[
+                  styles.typeBtn,
+                  type === 'EXPENSE' && styles.typeBtnExpense,
+                ]}
+                onPress={() => handleTypeChange('EXPENSE')}
               >
-                {CATEGORIES.map((cat) => (
-                  <TouchableOpacity
-                    key={cat}
-                    style={[
-                      styles.catChip,
-                      category === cat && styles.catChipActive,
-                    ]}
-                    onPress={() => setCategory(cat)}
-                  >
-                    <Text
-                      style={[
-                        styles.catChipText,
-                        category === cat && styles.catChipTextActive,
-                      ]}
-                    >
-                      {cat}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-
-              <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
-                <Text style={styles.saveBtnText}>
-                  {editingId ? 'Simpan Perubahan' : 'Simpan Transaksi'}
+                <Text
+                  style={[
+                    styles.typeText,
+                    type === 'EXPENSE' && { color: '#FFFFFF' },
+                  ]}
+                >
+                  Pengeluaran
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.typeBtn,
+                  type === 'INCOME' && styles.typeBtnIncome,
+                ]}
+                onPress={() => handleTypeChange('INCOME')}
+              >
+                <Text
+                  style={[
+                    styles.typeText,
+                    type === 'INCOME' && { color: '#FFFFFF' },
+                  ]}
+                >
+                  Pemasukan
                 </Text>
               </TouchableOpacity>
             </View>
+
+            <Text style={styles.label}>Judul</Text>
+            <TextInput
+              style={styles.input}
+              placeholder={
+                type === 'INCOME' ? 'Contoh: Gaji Bulanan' : 'Contoh: Makan Siang'
+              }
+              placeholderTextColor="#94A3B8"
+              value={title}
+              onChangeText={setTitle}
+            />
+
+            <Text style={styles.label}>Nominal (Rp)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="100.000"
+              placeholderTextColor="#94A3B8"
+              keyboardType="numeric"
+              value={amountInput}
+              onChangeText={(txt) => setAmountInput(formatInputRupiah(txt))}
+            />
+
+            <Text style={styles.label}>
+              Kategori {type === 'INCOME' ? 'Pemasukan' : 'Pengeluaran'}
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ gap: 8, paddingVertical: 4 }}
+            >
+              {activeCategories.map((cat) => (
+                <TouchableOpacity
+                  key={cat}
+                  style={[
+                    styles.catChip,
+                    category === cat &&
+                      (type === 'INCOME'
+                        ? styles.catChipIncomeActive
+                        : styles.catChipActive),
+                  ]}
+                  onPress={() => setCategory(cat)}
+                >
+                  <Text
+                    style={[
+                      styles.catChipText,
+                      category === cat && styles.catChipTextActive,
+                    ]}
+                  >
+                    {cat}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
+              <Text style={styles.saveBtnText}>
+                {editingId ? 'Simpan Perubahan' : 'Simpan Transaksi'}
+              </Text>
+            </TouchableOpacity>
           </View>
-        </TouchableWithoutFeedback>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -359,6 +616,16 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 20, fontWeight: 'bold', color: '#0F172A' },
   subtitle: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  exportBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   addBtn: {
     width: 42,
     height: 42,
@@ -371,7 +638,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#0F172A',
     borderRadius: 16,
     padding: 18,
-    gap: 6,
+    gap: 8,
   },
   summaryLabel: {
     fontSize: 11,
@@ -380,12 +647,60 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
   summaryBalance: { fontSize: 26, fontWeight: 'bold', color: '#FFFFFF' },
-  summaryRow: { flexDirection: 'row', gap: 16, marginTop: 8 },
+  ratioBar: {
+    flexDirection: 'row',
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
+    backgroundColor: '#334155',
+    marginTop: 4,
+  },
+  ratioIncome: { backgroundColor: '#10B981' },
+  ratioExpense: { backgroundColor: '#EF4444' },
+  summaryRow: { flexDirection: 'row', gap: 16, marginTop: 4 },
   summaryItem: { flex: 1 },
   inLabel: { fontSize: 11, color: '#6EE7B7' },
   inValue: { fontSize: 14, fontWeight: '700', color: '#FFFFFF', marginTop: 2 },
   outLabel: { fontSize: 11, color: '#FCA5A5' },
   outValue: { fontSize: 14, fontWeight: '700', color: '#FFFFFF', marginTop: 2 },
+  analyticsCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 16,
+  },
+  analyticsTitle: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  breakdownHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  breakdownLabel: { fontSize: 12, fontWeight: '600', color: '#334155' },
+  breakdownValue: { fontSize: 12, fontWeight: '600', color: '#64748B' },
+  progressBg: {
+    height: 7,
+    backgroundColor: '#E2E8F0',
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', borderRadius: 4 },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#0F172A',
+  },
   emptyCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
@@ -418,8 +733,11 @@ const styles = StyleSheet.create({
   amountText: { fontSize: 14, fontWeight: '700' },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'flex-end',
+  },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
@@ -467,6 +785,7 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
   },
   catChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  catChipIncomeActive: { backgroundColor: '#059669', borderColor: '#059669' },
   catChipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
   catChipTextActive: { color: '#FFFFFF' },
   saveBtn: {
