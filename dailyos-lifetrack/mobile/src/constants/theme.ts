@@ -63,3 +63,21 @@ export const Spacing = {
 
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
+
+
+// === TAMBAHKAN INI UNTUK DAILYOS ===
+export const CategoryColors = {
+  WORK: '#3B82F6',     // Biru = Kerja
+  STUDY: '#8B5CF6',    // Ungu = Kuliah
+  WORKOUT: '#10B981',  // Hijau = Olahraga
+  PERSONAL: '#F59E0B', // Kuning = Pribadi
+} as const;
+
+export const CategoryLabels = {
+  WORK: 'Kerja',
+  STUDY: 'Kuliah',
+  WORKOUT: 'Olahraga',
+  PERSONAL: 'Pribadi',
+} as const;
+
+export type TimeBlockCategory = keyof typeof CategoryColors;
