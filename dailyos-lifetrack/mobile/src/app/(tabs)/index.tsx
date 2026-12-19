@@ -1,5 +1,5 @@
 // src/app/(tabs)/index.tsx
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,19 +7,35 @@ import {
   StyleSheet,
   RefreshControl,
   TouchableOpacity,
+  PanResponder,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiRequest } from '../../services/api';
+import SidebarDrawer from '../../components/SidebarDrawer';
+
+const PROFILE_KEY = '@dailyos_profile';
 
 function formatRupiah(num: number): string {
   return 'Rp' + num.toLocaleString('id-ID');
 }
 
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 11) return 'Selamat pagi';
+  if (hour < 15) return 'Selamat siang';
+  if (hour < 18) return 'Selamat sore';
+  return 'Selamat malam';
+}
+
 export default function HomeScreen() {
   const router = useRouter();
   const [refreshing, setRefreshing] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
+  const [userName, setUserName] = useState('DailyOS');
+  const [userEmail, setUserEmail] = useState('');
   const [balance, setBalance] = useState(0);
   const [totalBlocks, setTotalBlocks] = useState(0);
   const [completedBlocks, setCompletedBlocks] = useState(0);
@@ -27,8 +43,31 @@ export default function HomeScreen() {
   const [totalDocs, setTotalDocs] = useState(0);
   const [isConnected, setIsConnected] = useState(true);
 
+  const openDrawerPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        gesture.x0 < 80 &&
+        gesture.dx > 18 &&
+        Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderRelease: (_, gesture) => {
+        if (gesture.dx > 35) {
+          setDrawerOpen(true);
+        }
+      },
+    })
+  ).current;
+
   const loadDashboard = useCallback(async () => {
     try {
+      const savedProfile = await AsyncStorage.getItem(PROFILE_KEY);
+      if (savedProfile) {
+        const parsed = JSON.parse(savedProfile);
+        if (parsed.name) setUserName(parsed.name);
+        setUserEmail(parsed.email || '');
+      }
+
       const [txs, blocks, assets, docs] = await Promise.all([
         apiRequest<any[]>('/transactions'),
         apiRequest<any[]>('/time-blocks'),
@@ -55,7 +94,6 @@ export default function HomeScreen() {
     }
   }, []);
 
-  // Otomatis refresh setiap kali user kembali ke tab Home
   useFocusEffect(
     useCallback(() => {
       loadDashboard();
@@ -72,121 +110,140 @@ export default function HomeScreen() {
     totalBlocks > 0 ? Math.round((completedBlocks / totalBlocks) * 100) : 0;
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
-      }
-    >
-      {/* Header Status */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.greeting}>Halo, DailyOS 👋</Text>
-          <Text style={styles.subtitle}>
-            {new Date().toLocaleDateString('id-ID', {
-              weekday: 'long',
-              day: 'numeric',
-              month: 'long',
-              year: 'numeric',
-            })}
-          </Text>
-        </View>
-        <View
-          style={[
-            styles.statusBadge,
-            { backgroundColor: isConnected ? '#D1FAE5' : '#FEE2E2' },
-          ]}
-        >
+    <View style={styles.container} {...openDrawerPan.panHandlers}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
+        {/* Header dengan Tombol Sidebar */}
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.menuBtn}
+            onPress={() => setDrawerOpen(true)}
+          >
+            <Ionicons name="menu" size={24} color="#0F172A" />
+          </TouchableOpacity>
+
+          <View style={{ flex: 1 }}>
+            <Text style={styles.greeting}>
+              {getGreeting()}, {userName}
+            </Text>
+            <Text style={styles.subtitle}>
+              {new Date().toLocaleDateString('id-ID', {
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+              })}
+            </Text>
+          </View>
+
           <View
             style={[
-              styles.statusDot,
-              { backgroundColor: isConnected ? '#10B981' : '#EF4444' },
-            ]}
-          />
-          <Text
-            style={[
-              styles.statusText,
-              { color: isConnected ? '#047857' : '#B91C1C' },
+              styles.statusBadge,
+              { backgroundColor: isConnected ? '#D1FAE5' : '#FEE2E2' },
             ]}
           >
-            {isConnected ? 'Online' : 'Offline'}
-          </Text>
-        </View>
-      </View>
-
-      {/* Kartu Saldo Utama */}
-      <TouchableOpacity
-        style={styles.balanceCard}
-        onPress={() => router.push('/(tabs)/finance')}
-      >
-        <Text style={styles.balanceLabel}>SALDO BERJALAN</Text>
-        <Text style={styles.balanceValue}>{formatRupiah(balance)}</Text>
-        <View style={styles.cardFooter}>
-          <Text style={styles.cardFooterText}>Lihat detail keuangan</Text>
-          <Ionicons name="arrow-forward" size={16} color="#93C5FD" />
-        </View>
-      </TouchableOpacity>
-
-      {/* Kartu Progres Time Blocking */}
-      <TouchableOpacity
-        style={styles.card}
-        onPress={() => router.push('/(tabs)/schedule')}
-      >
-        <View style={styles.cardHeader}>
-          <Text style={styles.cardTitle}>Progres Time Blocking</Text>
-          <Text style={styles.percentText}>{progressPercent}%</Text>
-        </View>
-        <View style={styles.progressBarBg}>
-          <View
-            style={[styles.progressBarFill, { width: `${progressPercent}%` }]}
-          />
-        </View>
-        <Text style={styles.cardSub}>
-          {completedBlocks} dari {totalBlocks} jadwal selesai
-        </Text>
-      </TouchableOpacity>
-
-      {/* Grid Ringkasan Aset & Dokumen */}
-      <View style={styles.gridRow}>
-        <TouchableOpacity
-          style={styles.gridCard}
-          onPress={() => router.push('/(tabs)/assets')}
-        >
-          <View style={[styles.iconBox, { backgroundColor: '#DBEAFE' }]}>
-            <Ionicons name="construct-outline" size={20} color="#2563EB" />
+            <View
+              style={[
+                styles.statusDot,
+                { backgroundColor: isConnected ? '#10B981' : '#EF4444' },
+              ]}
+            />
+            <Text
+              style={[
+                styles.statusText,
+                { color: isConnected ? '#047857' : '#B91C1C' },
+              ]}
+            >
+              {isConnected ? 'Online' : 'Offline'}
+            </Text>
           </View>
-          <Text style={styles.gridValue}>{totalAssets}</Text>
-          <Text style={styles.gridLabel}>Aset Terdaftar</Text>
+        </View>
+
+        {/* Kartu Saldo Utama */}
+        <TouchableOpacity
+          style={styles.balanceCard}
+          onPress={() => router.push('/(tabs)/finance')}
+        >
+          <Text style={styles.balanceLabel}>SALDO BERJALAN</Text>
+          <Text style={styles.balanceValue}>{formatRupiah(balance)}</Text>
+          <View style={styles.cardFooter}>
+            <Text style={styles.cardFooterText}>Lihat detail keuangan</Text>
+            <Ionicons name="arrow-forward" size={16} color="#93C5FD" />
+          </View>
         </TouchableOpacity>
 
+        {/* Kartu Progres Time Blocking */}
         <TouchableOpacity
-          style={styles.gridCard}
-          onPress={() => router.push('/(tabs)/assets')}
+          style={styles.card}
+          onPress={() => router.push('/(tabs)/schedule')}
         >
-          <View style={[styles.iconBox, { backgroundColor: '#D1FAE5' }]}>
-            <Ionicons name="document-text-outline" size={20} color="#059669" />
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Progres Time Blocking</Text>
+            <Text style={styles.percentText}>{progressPercent}%</Text>
           </View>
-          <Text style={styles.gridValue}>{totalDocs}</Text>
-          <Text style={styles.gridLabel}>Dokumen Vault</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Pintasan ke Weekly Review */}
-      <TouchableOpacity
-        style={styles.reviewBanner}
-        onPress={() => router.push('/(tabs)/review')}
-      >
-        <Ionicons name="sparkles-outline" size={22} color="#1D4ED8" />
-        <View style={{ flex: 1 }}>
-          <Text style={styles.reviewTitle}>Waktunya Evaluasi Mingguan</Text>
-          <Text style={styles.reviewSub}>
-            Catat Wins, Blocker, dan fokus minggu depan
+          <View style={styles.progressBarBg}>
+            <View
+              style={[styles.progressBarFill, { width: `${progressPercent}%` }]}
+            />
+          </View>
+          <Text style={styles.cardSub}>
+            {completedBlocks} dari {totalBlocks} jadwal selesai
           </Text>
+        </TouchableOpacity>
+
+        {/* Grid Ringkasan Aset & Dokumen */}
+        <View style={styles.gridRow}>
+          <TouchableOpacity
+            style={styles.gridCard}
+            onPress={() => router.push('/(tabs)/assets')}
+          >
+            <View style={[styles.iconBox, { backgroundColor: '#DBEAFE' }]}>
+              <Ionicons name="construct-outline" size={20} color="#2563EB" />
+            </View>
+            <Text style={styles.gridValue}>{totalAssets}</Text>
+            <Text style={styles.gridLabel}>Aset Terdaftar</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.gridCard}
+            onPress={() => router.push('/(tabs)/assets')}
+          >
+            <View style={[styles.iconBox, { backgroundColor: '#D1FAE5' }]}>
+              <Ionicons name="document-text-outline" size={20} color="#059669" />
+            </View>
+            <Text style={styles.gridValue}>{totalDocs}</Text>
+            <Text style={styles.gridLabel}>Dokumen Vault</Text>
+          </TouchableOpacity>
         </View>
-        <Ionicons name="chevron-forward" size={20} color="#1D4ED8" />
-      </TouchableOpacity>
-    </ScrollView>
+
+        {/* Pintasan ke Weekly Review */}
+        <TouchableOpacity
+          style={styles.reviewBanner}
+          onPress={() => router.push('/(tabs)/review')}
+        >
+          <Ionicons name="sparkles-outline" size={22} color="#1D4ED8" />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.reviewTitle}>Waktunya Evaluasi Mingguan</Text>
+            <Text style={styles.reviewSub}>
+              Catat Wins, Blocker, dan fokus minggu depan
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color="#1D4ED8" />
+        </TouchableOpacity>
+      </ScrollView>
+
+      <SidebarDrawer
+        visible={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        userName={userName}
+        userEmail={userEmail}
+        isConnected={isConnected}
+      />
+    </View>
   );
 }
 
@@ -195,11 +252,21 @@ const styles = StyleSheet.create({
   content: { padding: 16, gap: 14 },
   header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
+  menuBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    justifyContent: 'center',
     alignItems: 'center',
   },
-  greeting: { fontSize: 22, fontWeight: 'bold', color: '#0F172A' },
-  subtitle: { fontSize: 13, color: '#64748B', marginTop: 2 },
+  greeting: { fontSize: 19, fontWeight: 'bold', color: '#0F172A' },
+  subtitle: { fontSize: 12, color: '#64748B', marginTop: 2 },
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -9,6 +9,10 @@ import {
   Modal,
   TextInput,
   Alert,
+  Keyboard,
+  TouchableWithoutFeedback,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -27,33 +31,6 @@ interface Transaction {
 
 const STORAGE_KEY = '@dailyos_transactions';
 
-const INITIAL_TRANSACTIONS: Transaction[] = [
-  {
-    id: 1,
-    type: 'INCOME',
-    category: 'Gaji / Uang Saku',
-    amount: 1500000,
-    notes: 'Sisa saldo awal bulan',
-    date: 'Hari ini',
-  },
-  {
-    id: 2,
-    type: 'EXPENSE',
-    category: 'Makan & Minum',
-    amount: 35000,
-    notes: 'Makan siang + kopi',
-    date: 'Hari ini',
-  },
-  {
-    id: 3,
-    type: 'EXPENSE',
-    category: 'Transportasi',
-    amount: 25000,
-    notes: 'Isi bensin motor',
-    date: 'Hari ini',
-  },
-];
-
 const EXPENSE_CATEGORIES = ['Makan & Minum', 'Transportasi', 'Kuliah', 'Belanja', 'Tagihan', 'Lainnya'];
 const INCOME_CATEGORIES = ['Gaji / Uang Saku', 'Freelance', 'Bonus', 'Lainnya'];
 
@@ -61,17 +38,21 @@ function formatRupiah(num: number): string {
   return 'Rp' + num.toLocaleString('id-ID');
 }
 
+function formatInputNumber(raw: string): string {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  return Number(digits).toLocaleString('id-ID');
+}
+
 export default function FinanceScreen() {
-  const [transactions, setTransactions] = useState<Transaction[]>(INITIAL_TRANSACTIONS);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [modalVisible, setModalVisible] = useState(false);
 
-  // State form tambah transaksi
   const [type, setType] = useState<TransactionType>('EXPENSE');
   const [category, setCategory] = useState('Makan & Minum');
-  const [amount, setAmount] = useState('');
+  const [amountDisplay, setAmountDisplay] = useState('');
   const [notes, setNotes] = useState('');
 
-  // Ambil data dari MySQL saat halaman dibuka (fallback ke AsyncStorage jika offline)
   useEffect(() => {
     const loadTransactions = async () => {
       try {
@@ -94,9 +75,7 @@ export default function FinanceScreen() {
       } catch (e) {
         console.log('Backend belum terjangkau, memakai data lokal:', e);
         const saved = await AsyncStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          setTransactions(JSON.parse(saved));
-        }
+        if (saved) setTransactions(JSON.parse(saved));
       }
     };
     loadTransactions();
@@ -114,7 +93,7 @@ export default function FinanceScreen() {
   const handleOpenModal = () => {
     setType('EXPENSE');
     setCategory('Makan & Minum');
-    setAmount('');
+    setAmountDisplay('');
     setNotes('');
     setModalVisible(true);
   };
@@ -124,10 +103,15 @@ export default function FinanceScreen() {
     setCategory(selected === 'EXPENSE' ? 'Makan & Minum' : 'Gaji / Uang Saku');
   };
 
+  const handleAmountChange = (text: string) => {
+    setAmountDisplay(formatInputNumber(text));
+  };
+
   const handleAddTransaction = async () => {
-    const numericAmount = parseFloat(amount.replace(/[^0-9]/g, ''));
+    Keyboard.dismiss();
+    const numericAmount = parseInt(amountDisplay.replace(/[^0-9]/g, ''), 10);
     if (!numericAmount || numericAmount <= 0) {
-      Alert.alert('Nominal tidak valid', 'Masukkan nominal lebih dari 0.');
+      Alert.alert('Nominal tidak valid', 'Masukkan nominal lebih dari Rp0.');
       return;
     }
 
@@ -154,20 +138,16 @@ export default function FinanceScreen() {
         }),
       };
 
-      const updated = [newTx, ...transactions];
-      await saveTransactions(updated);
+      await saveTransactions([newTx, ...transactions]);
       setModalVisible(false);
     } catch (e) {
-      Alert.alert(
-        'Gagal menyimpan ke server',
-        'Pastikan backend Express sedang berjalan dan IP sudah benar.'
-      );
+      Alert.alert('Gagal menyimpan', 'Periksa koneksi internet atau jaringan kamu.');
       console.log('Error POST transaction:', e);
     }
   };
 
-  const handleDelete = (id: number) => {
-    Alert.alert('Hapus Transaksi', 'Yakin ingin menghapus transaksi ini?', [
+  const handleDelete = (id: number, cat: string) => {
+    Alert.alert('Hapus Transaksi', `Hapus transaksi "${cat}"?`, [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Hapus',
@@ -177,7 +157,7 @@ export default function FinanceScreen() {
             await apiRequest(`/transactions/${id}`, { method: 'DELETE' });
             await saveTransactions(transactions.filter((t) => t.id !== id));
           } catch (e) {
-            Alert.alert('Gagal menghapus', 'Tidak dapat terhubung ke server.');
+            Alert.alert('Gagal menghapus', 'Coba lagi beberapa saat.');
             console.log('Error DELETE transaction:', e);
           }
         },
@@ -199,7 +179,6 @@ export default function FinanceScreen() {
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Kartu Ringkasan Saldo */}
         <View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>SALDO BERJALAN</Text>
           <Text style={styles.balanceAmount}>{formatRupiah(balance)}</Text>
@@ -225,7 +204,6 @@ export default function FinanceScreen() {
           </View>
         </View>
 
-        {/* Header Riwayat & Tombol Catat */}
         <View style={styles.headerRow}>
           <Text style={styles.sectionTitle}>Riwayat Transaksi</Text>
           <TouchableOpacity style={styles.addButton} onPress={handleOpenModal}>
@@ -234,13 +212,8 @@ export default function FinanceScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Daftar Transaksi */}
         {transactions.map((tx) => (
-          <TouchableOpacity
-            key={tx.id}
-            style={styles.txCard}
-            onLongPress={() => handleDelete(tx.id)}
-          >
+          <View key={tx.id} style={styles.txCard}>
             <View
               style={[
                 styles.txIcon,
@@ -270,104 +243,138 @@ export default function FinanceScreen() {
               {tx.type === 'INCOME' ? '+' : '-'}
               {formatRupiah(tx.amount)}
             </Text>
-          </TouchableOpacity>
-        ))}
 
-        <Text style={styles.hintText}>Tekan & tahan transaksi untuk menghapus</Text>
+            <TouchableOpacity
+              onPress={() => handleDelete(tx.id, tx.category)}
+              style={styles.deleteBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="trash-outline" size={17} color="#94A3B8" />
+            </TouchableOpacity>
+          </View>
+        ))}
       </ScrollView>
 
-      {/* Modal Tambah Transaksi */}
       <Modal visible={modalVisible} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Catat Transaksi</Text>
-
-            {/* Toggle Pemasukan / Pengeluaran */}
-            <View style={styles.typeToggle}>
-              <TouchableOpacity
-                style={[styles.typeBtn, type === 'EXPENSE' && styles.typeBtnExpenseActive]}
-                onPress={() => handleSwitchType('EXPENSE')}
-              >
-                <Text
-                  style={[
-                    styles.typeBtnText,
-                    type === 'EXPENSE' && styles.typeBtnTextActive,
-                  ]}
-                >
-                  Pengeluaran
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.typeBtn, type === 'INCOME' && styles.typeBtnIncomeActive]}
-                onPress={() => handleSwitchType('INCOME')}
-              >
-                <Text
-                  style={[
-                    styles.typeBtnText,
-                    type === 'INCOME' && styles.typeBtnTextActive,
-                  ]}
-                >
-                  Pemasukan
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.inputLabel}>Nominal (Rp)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Contoh: 25000"
-              keyboardType="numeric"
-              value={amount}
-              onChangeText={setAmount}
-            />
-
-            <Text style={styles.inputLabel}>Kategori</Text>
-            <View style={styles.categoryRow}>
-              {activeCategories.map((cat) => (
+        <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Catat Transaksi</Text>
                 <TouchableOpacity
-                  key={cat}
-                  style={[
-                    styles.catChip,
-                    category === cat && styles.catChipActive,
-                  ]}
-                  onPress={() => setCategory(cat)}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setModalVisible(false);
+                  }}
+                >
+                  <Ionicons name="close" size={24} color="#64748B" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.typeToggle}>
+                <TouchableOpacity
+                  style={[styles.typeBtn, type === 'EXPENSE' && styles.typeBtnExpenseActive]}
+                  onPress={() => handleSwitchType('EXPENSE')}
                 >
                   <Text
                     style={[
-                      styles.catChipText,
-                      category === cat && styles.catChipTextActive,
+                      styles.typeBtnText,
+                      type === 'EXPENSE' && styles.typeBtnTextActive,
                     ]}
                   >
-                    {cat}
+                    Pengeluaran
                   </Text>
                 </TouchableOpacity>
-              ))}
-            </View>
+                <TouchableOpacity
+                  style={[styles.typeBtn, type === 'INCOME' && styles.typeBtnIncomeActive]}
+                  onPress={() => handleSwitchType('INCOME')}
+                >
+                  <Text
+                    style={[
+                      styles.typeBtnText,
+                      type === 'INCOME' && styles.typeBtnTextActive,
+                    ]}
+                  >
+                    Pemasukan
+                  </Text>
+                </TouchableOpacity>
+              </View>
 
-            <Text style={styles.inputLabel}>Catatan (Opsional)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Contoh: Beli makan siang"
-              value={notes}
-              onChangeText={setNotes}
-            />
+              <View style={styles.labelRow}>
+                <Text style={styles.inputLabel}>Nominal</Text>
+                <TouchableOpacity onPress={Keyboard.dismiss}>
+                  <Text style={styles.hideKbText}>Tutup Keyboard</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.currencyInputWrapper}>
+                <Text style={styles.currencyPrefix}>Rp</Text>
+                <TextInput
+                  style={styles.currencyInput}
+                  placeholder="0"
+                  keyboardType="number-pad"
+                  returnKeyType="done"
+                  onSubmitEditing={Keyboard.dismiss}
+                  value={amountDisplay}
+                  onChangeText={handleAmountChange}
+                />
+              </View>
 
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelBtn]}
-                onPress={() => setModalVisible(false)}
-              >
-                <Text style={styles.cancelBtnText}>Batal</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
-                onPress={handleAddTransaction}
-              >
-                <Text style={styles.saveBtnText}>Simpan</Text>
-              </TouchableOpacity>
+              <Text style={styles.inputLabel}>Kategori</Text>
+              <View style={styles.categoryRow}>
+                {activeCategories.map((cat) => (
+                  <TouchableOpacity
+                    key={cat}
+                    style={[
+                      styles.catChip,
+                      category === cat && styles.catChipActive,
+                    ]}
+                    onPress={() => setCategory(cat)}
+                  >
+                    <Text
+                      style={[
+                        styles.catChipText,
+                        category === cat && styles.catChipTextActive,
+                      ]}
+                    >
+                      {cat}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.inputLabel}>Catatan (Opsional)</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Contoh: Beli makan siang"
+                returnKeyType="done"
+                onSubmitEditing={Keyboard.dismiss}
+                value={notes}
+                onChangeText={setNotes}
+              />
+
+              <View style={styles.modalActions}>
+                <TouchableOpacity
+                  style={[styles.modalBtn, styles.cancelBtn]}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setModalVisible(false);
+                  }}
+                >
+                  <Text style={styles.cancelBtnText}>Batal</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalBtn, styles.saveBtn]}
+                  onPress={handleAddTransaction}
+                >
+                  <Text style={styles.saveBtnText}>Simpan</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
-        </View>
+          </KeyboardAvoidingView>
+        </TouchableWithoutFeedback>
       </Modal>
     </View>
   );
@@ -379,7 +386,7 @@ const styles = StyleSheet.create({
   balanceCard: {
     backgroundColor: '#0F172A',
     padding: 20,
-    borderRadius: 16,
+    borderRadius: 18,
   },
   balanceLabel: { fontSize: 11, fontWeight: '700', color: '#94A3B8', letterSpacing: 0.6 },
   balanceAmount: { fontSize: 28, fontWeight: 'bold', color: '#FFFFFF', marginTop: 6 },
@@ -407,8 +414,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#2563EB',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderRadius: 10,
     gap: 4,
   },
@@ -421,7 +428,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 12,
+    gap: 10,
   },
   txIcon: {
     width: 40,
@@ -431,21 +438,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   txInfo: { flex: 1 },
-  txCategory: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  txCategory: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
   txNotes: { fontSize: 12, color: '#64748B', marginTop: 2 },
   txAmount: { fontSize: 14, fontWeight: '700' },
-  hintText: { fontSize: 11, color: '#94A3B8', textAlign: 'center', marginTop: 6 },
+  deleteBtn: { padding: 4 },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'center',
-    padding: 20,
+    justifyContent: 'flex-end',
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     padding: 20,
     gap: 10,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A' },
   typeToggle: { flexDirection: 'row', gap: 8, marginTop: 4 },
@@ -460,7 +472,30 @@ const styles = StyleSheet.create({
   typeBtnIncomeActive: { backgroundColor: '#10B981' },
   typeBtnText: { fontSize: 13, fontWeight: '600', color: '#475569' },
   typeBtnTextActive: { color: '#FFFFFF' },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   inputLabel: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 2 },
+  hideKbText: { fontSize: 12, fontWeight: '600', color: '#2563EB' },
+  currencyInputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 14,
+  },
+  currencyPrefix: { fontSize: 18, fontWeight: 'bold', color: '#0F172A', marginRight: 6 },
+  currencyInput: {
+    flex: 1,
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#0F172A',
+    paddingVertical: 12,
+  },
   input: {
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -468,6 +503,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
+    backgroundColor: '#F8FAFC',
   },
   categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   catChip: {
@@ -481,9 +517,9 @@ const styles = StyleSheet.create({
   catChipText: { fontSize: 12, fontWeight: '600', color: '#334155' },
   catChipTextActive: { color: '#FFFFFF' },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  modalBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
   cancelBtn: { backgroundColor: '#F1F5F9' },
   cancelBtnText: { color: '#475569', fontWeight: '600' },
   saveBtn: { backgroundColor: '#2563EB' },
-  saveBtnText: { color: '#FFFFFF', fontWeight: '600' },
+  saveBtnText: { color: '#FFFFFF', fontWeight: '700' },
 });

@@ -110,9 +110,9 @@ export default function ReviewScreen() {
       setBlocker('');
       setNextFocus('');
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      Alert.alert('Tersimpan', 'Refleksi mingguan berhasil disimpan ke MySQL!');
+ Alert.alert('Tersimpan', 'Refleksi minggu ini berhasil disimpan.');
     } catch (e) {
-      Alert.alert('Gagal menyimpan', 'Pastikan backend Express sedang berjalan.');
+      Alert.alert('Gagal menyimpan');
       console.log('Error POST weekly-review:', e);
     }
   };

@@ -9,20 +9,22 @@ import {
   Modal,
   TextInput,
   Alert,
+  Linking,
+  Image,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
 import { apiRequest } from '../../services/api';
 
 type AssetTab = 'GARAGE' | 'VAULT';
-type AssetType = 'VEHICLE' | 'ELECTRONIC' | 'OTHER';
 
 interface AssetItem {
   id: number;
   name: string;
-  type: AssetType;
-  nextService: string;
-  odometer?: string;
+  category: string;
+  nextReminder: string;
+  notes?: string;
 }
 
 interface DocumentItem {
@@ -30,27 +32,35 @@ interface DocumentItem {
   title: string;
   category: string;
   referenceNumber: string;
+  driveLink?: string;
+  imageUri?: string;
   expiryDate: string;
 }
 
 const ASSETS_STORAGE_KEY = '@dailyos_assets';
 const DOCS_STORAGE_KEY = '@dailyos_documents';
 
+const PRESET_CATEGORIES = ['Kendaraan', 'Elektronik', 'Rumah Tangga', 'Kesehatan', 'Lainnya'];
+
 export default function AssetsScreen() {
   const [activeTab, setActiveTab] = useState<AssetTab>('GARAGE');
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [docs, setDocs] = useState<DocumentItem[]>([]);
 
+  // Modal Pengingat Barang
   const [assetModalVisible, setAssetModalVisible] = useState(false);
   const [assetName, setAssetName] = useState('');
-  const [assetType, setAssetType] = useState<AssetType>('VEHICLE');
-  const [assetOdometer, setAssetOdometer] = useState('');
-  const [assetNextService, setAssetNextService] = useState('');
+  const [assetCategory, setAssetCategory] = useState('Elektronik');
+  const [assetReminder, setAssetReminder] = useState('');
+  const [assetNotes, setAssetNotes] = useState('');
 
+  // Modal Vault Dokumen
   const [docModalVisible, setDocModalVisible] = useState(false);
   const [docTitle, setDocTitle] = useState('');
-  const [docCategory, setDocCategory] = useState('');
+  const [docCategory, setDocCategory] = useState('Penting');
   const [docRef, setDocRef] = useState('');
+  const [docLink, setDocLink] = useState('');
+  const [docImageUri, setDocImageUri] = useState<string | undefined>(undefined);
   const [docExpiry, setDocExpiry] = useState('');
 
   useEffect(() => {
@@ -64,9 +74,8 @@ export default function AssetsScreen() {
         const mappedAssets: AssetItem[] = assetsData.map((a) => ({
           id: a.id,
           name: a.name,
-          type: a.type,
-          odometer: a.current_odometer ? `${a.current_odometer} km` : undefined,
-          nextService: 'Terjadwal',
+          category: a.type || 'Lainnya',
+          nextReminder: a.current_odometer ? `${a.current_odometer} km` : 'Terjadwal',
         }));
 
         const mappedDocs: DocumentItem[] = docsData.map((d) => ({
@@ -74,6 +83,8 @@ export default function AssetsScreen() {
           title: d.title,
           category: d.category,
           referenceNumber: d.reference_number || '-',
+          driveLink: d.file_uri?.startsWith('http') ? d.file_uri : undefined,
+          imageUri: d.file_uri && !d.file_uri.startsWith('http') ? d.file_uri : undefined,
           expiryDate: d.expiry_date ? d.expiry_date.slice(0, 10) : 'Tidak ada',
         }));
 
@@ -82,7 +93,7 @@ export default function AssetsScreen() {
         await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(mappedAssets));
         await AsyncStorage.setItem(DOCS_STORAGE_KEY, JSON.stringify(mappedDocs));
       } catch (e) {
-        console.log('Backend belum terjangkau, memakai data lokal:', e);
+        console.log('Memakai data lokal:', e);
         const savedAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
         const savedDocs = await AsyncStorage.getItem(DOCS_STORAGE_KEY);
         if (savedAssets) setAssets(JSON.parse(savedAssets));
@@ -94,60 +105,71 @@ export default function AssetsScreen() {
 
   const saveAssets = async (updated: AssetItem[]) => {
     setAssets(updated);
-    try {
-      await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(updated));
-    } catch (e) {
-      console.log('Gagal menyimpan aset:', e);
-    }
+    await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(updated));
   };
 
   const saveDocs = async (updated: DocumentItem[]) => {
     setDocs(updated);
-    try {
-      await AsyncStorage.setItem(DOCS_STORAGE_KEY, JSON.stringify(updated));
-    } catch (e) {
-      console.log('Gagal menyimpan dokumen:', e);
+    await AsyncStorage.setItem(DOCS_STORAGE_KEY, JSON.stringify(updated));
+  };
+
+  const handlePickImage = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.7,
+    });
+    if (!result.canceled && result.assets.length > 0) {
+      setDocImageUri(result.assets[0].uri);
+    }
+  };
+
+  const handleOpenLink = async (url: string) => {
+    const formattedUrl = url.startsWith('http') ? url : `https://${url}`;
+    const supported = await Linking.canOpenURL(formattedUrl);
+    if (supported) {
+      await Linking.openURL(formattedUrl);
+    } else {
+      Alert.alert('Link tidak valid', 'Pastikan link Google Drive ditulis dengan benar.');
     }
   };
 
   const handleAddAsset = async () => {
     if (!assetName.trim()) {
-      Alert.alert('Input kurang', 'Isi nama aset terlebih dahulu.');
+      Alert.alert('Nama kosong', 'Isi nama barang / aset terlebih dahulu.');
       return;
     }
 
     try {
-      const odoNumber = assetOdometer ? parseInt(assetOdometer.replace(/[^0-9]/g, ''), 10) : null;
       const created = await apiRequest<any>('/assets', {
         method: 'POST',
         body: JSON.stringify({
           name: assetName.trim(),
-          type: assetType,
-          current_odometer: assetType === 'VEHICLE' && odoNumber ? odoNumber : null,
+          type: assetCategory.trim() || 'OTHER',
+          current_odometer: null,
         }),
       });
 
       const newItem: AssetItem = {
         id: created.id,
         name: created.name,
-        type: created.type,
-        odometer: created.current_odometer ? `${created.current_odometer} km` : undefined,
-        nextService: assetNextService.trim() || 'Terjadwal',
+        category: assetCategory.trim() || 'Lainnya',
+        nextReminder: assetReminder.trim() || 'Terjadwal',
+        notes: assetNotes.trim() || undefined,
       };
 
       await saveAssets([newItem, ...assets]);
       setAssetName('');
-      setAssetOdometer('');
-      setAssetNextService('');
+      setAssetReminder('');
+      setAssetNotes('');
       setAssetModalVisible(false);
     } catch (e) {
-      Alert.alert('Gagal menyimpan aset', 'Pastikan backend Express sedang berjalan.');
+      Alert.alert('Gagal menyimpan', 'Periksa koneksi internet kamu.');
       console.log('Error POST asset:', e);
     }
   };
 
-  const handleDeleteAsset = (id: number) => {
-    Alert.alert('Hapus Aset', 'Yakin ingin menghapus aset ini?', [
+  const handleDeleteAsset = (id: number, name: string) => {
+    Alert.alert('Hapus Barang', `Hapus "${name}" dari daftar pengingat?`, [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Hapus',
@@ -157,7 +179,7 @@ export default function AssetsScreen() {
             await apiRequest(`/assets/${id}`, { method: 'DELETE' });
             await saveAssets(assets.filter((a) => a.id !== id));
           } catch (e) {
-            Alert.alert('Gagal menghapus', 'Tidak dapat terhubung ke server.');
+            Alert.alert('Gagal menghapus', 'Coba lagi beberapa saat.');
           }
         },
       },
@@ -166,9 +188,11 @@ export default function AssetsScreen() {
 
   const handleAddDoc = async () => {
     if (!docTitle.trim()) {
-      Alert.alert('Input kurang', 'Isi judul dokumen terlebih dahulu.');
+      Alert.alert('Judul kosong', 'Isi nama dokumen terlebih dahulu.');
       return;
     }
+
+    const finalUri = docLink.trim() || docImageUri || '';
 
     try {
       const created = await apiRequest<any>('/documents', {
@@ -177,7 +201,7 @@ export default function AssetsScreen() {
           title: docTitle.trim(),
           category: docCategory.trim() || 'Umum',
           reference_number: docRef.trim() || null,
-          file_uri: '',
+          file_uri: finalUri,
           expiry_date: null,
         }),
       });
@@ -187,23 +211,26 @@ export default function AssetsScreen() {
         title: created.title,
         category: created.category,
         referenceNumber: created.reference_number || '-',
+        driveLink: docLink.trim() || undefined,
+        imageUri: docImageUri,
         expiryDate: docExpiry.trim() || 'Tidak ada',
       };
 
       await saveDocs([newDoc, ...docs]);
       setDocTitle('');
-      setDocCategory('');
       setDocRef('');
+      setDocLink('');
+      setDocImageUri(undefined);
       setDocExpiry('');
       setDocModalVisible(false);
     } catch (e) {
-      Alert.alert('Gagal menyimpan dokumen', 'Pastikan backend Express sedang berjalan.');
+      Alert.alert('Gagal menyimpan', 'Periksa koneksi internet kamu.');
       console.log('Error POST document:', e);
     }
   };
 
-  const handleDeleteDoc = (id: number) => {
-    Alert.alert('Hapus Dokumen', 'Yakin ingin menghapus dokumen ini?', [
+  const handleDeleteDoc = (id: number, title: string) => {
+    Alert.alert('Hapus Dokumen', `Hapus "${title}" dari Vault?`, [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Hapus',
@@ -213,17 +240,11 @@ export default function AssetsScreen() {
             await apiRequest(`/documents/${id}`, { method: 'DELETE' });
             await saveDocs(docs.filter((d) => d.id !== id));
           } catch (e) {
-            Alert.alert('Gagal menghapus', 'Tidak dapat terhubung ke server.');
+            Alert.alert('Gagal menghapus', 'Coba lagi beberapa saat.');
           }
         },
       },
     ]);
-  };
-
-  const getAssetIcon = (type: AssetType) => {
-    if (type === 'VEHICLE') return 'bicycle-outline';
-    if (type === 'ELECTRONIC') return 'laptop-outline';
-    return 'cube-outline';
   };
 
   return (
@@ -234,12 +255,12 @@ export default function AssetsScreen() {
           onPress={() => setActiveTab('GARAGE')}
         >
           <Ionicons
-            name="construct-outline"
+            name="notifications-outline"
             size={16}
             color={activeTab === 'GARAGE' ? '#2563EB' : '#64748B'}
           />
           <Text style={[styles.segmentText, activeTab === 'GARAGE' && styles.segmentTextActive]}>
-            Garasi & Servis
+            Pengingat Barang
           </Text>
         </TouchableOpacity>
 
@@ -248,7 +269,7 @@ export default function AssetsScreen() {
           onPress={() => setActiveTab('VAULT')}
         >
           <Ionicons
-            name="shield-checkmark-outline"
+            name="folder-open-outline"
             size={16}
             color={activeTab === 'VAULT' ? '#2563EB' : '#64748B'}
           />
@@ -262,33 +283,33 @@ export default function AssetsScreen() {
         {activeTab === 'GARAGE' ? (
           <>
             <View style={styles.headerRow}>
-              <Text style={styles.sectionTitle}>Daftar Aset ({assets.length})</Text>
+              <Text style={styles.sectionTitle}>Barang & Perawatan ({assets.length})</Text>
               <TouchableOpacity
                 style={styles.addButton}
                 onPress={() => setAssetModalVisible(true)}
               >
                 <Ionicons name="add" size={20} color="#FFFFFF" />
-                <Text style={styles.addButtonText}>Aset</Text>
+                <Text style={styles.addButtonText}>Barang</Text>
               </TouchableOpacity>
             </View>
 
             {assets.map((item) => (
-              <TouchableOpacity
-                key={item.id}
-                style={styles.card}
-                onLongPress={() => handleDeleteAsset(item.id)}
-              >
+              <View key={item.id} style={styles.card}>
                 <View style={styles.iconBox}>
-                  <Ionicons name={getAssetIcon(item.type)} size={22} color="#2563EB" />
+                  <Ionicons name="cube-outline" size={22} color="#2563EB" />
                 </View>
                 <View style={styles.info}>
                   <Text style={styles.cardTitle}>{item.name}</Text>
-                  <Text style={styles.cardSub}>Servis: {item.nextService}</Text>
-                  {item.odometer ? (
-                    <Text style={styles.metaText}>Odometer: {item.odometer}</Text>
-                  ) : null}
+                  <Text style={styles.cardSub}>{item.category}</Text>
+                  <Text style={styles.metaText}>Pengingat: {item.nextReminder}</Text>
                 </View>
-              </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleDeleteAsset(item.id, item.name)}
+                  style={styles.deleteBtn}
+                >
+                  <Ionicons name="trash-outline" size={18} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
             ))}
           </>
         ) : (
@@ -305,80 +326,96 @@ export default function AssetsScreen() {
             </View>
 
             {docs.map((doc) => (
-              <TouchableOpacity
-                key={doc.id}
-                style={styles.card}
-                onLongPress={() => handleDeleteDoc(doc.id)}
-              >
-                <View style={[styles.iconBox, { backgroundColor: '#D1FAE5' }]}>
-                  <Ionicons name="document-text-outline" size={22} color="#059669" />
+              <View key={doc.id} style={styles.docCard}>
+                <View style={styles.docTopRow}>
+                  {doc.imageUri ? (
+                    <Image source={{ uri: doc.imageUri }} style={styles.docThumbnail} />
+                  ) : (
+                    <View style={[styles.iconBox, { backgroundColor: '#D1FAE5' }]}>
+                      <Ionicons name="document-text-outline" size={22} color="#059669" />
+                    </View>
+                  )}
+                  <View style={styles.info}>
+                    <Text style={styles.cardTitle}>{doc.title}</Text>
+                    <Text style={styles.cardSub}>
+                      {doc.category} • Ref: {doc.referenceNumber}
+                    </Text>
+                    <Text style={styles.expiryText}>Kedaluwarsa: {doc.expiryDate}</Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => handleDeleteDoc(doc.id, doc.title)}
+                    style={styles.deleteBtn}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#94A3B8" />
+                  </TouchableOpacity>
                 </View>
-                <View style={styles.info}>
-                  <Text style={styles.cardTitle}>{doc.title}</Text>
-                  <Text style={styles.cardSub}>
-                    {doc.category} • Ref: {doc.referenceNumber}
-                  </Text>
-                  <Text style={styles.expiryText}>Kedaluwarsa: {doc.expiryDate}</Text>
-                </View>
-              </TouchableOpacity>
+
+                {doc.driveLink ? (
+                  <TouchableOpacity
+                    style={styles.openLinkBtn}
+                    onPress={() => handleOpenLink(doc.driveLink!)}
+                  >
+                    <Ionicons name="open-outline" size={16} color="#2563EB" />
+                    <Text style={styles.openLinkText}>Buka Dokumen / Google Drive</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             ))}
           </>
         )}
-        <Text style={styles.hintText}>Tekan & tahan item untuk menghapus</Text>
       </ScrollView>
 
+      {/* Modal Tambah Barang */}
       <Modal visible={assetModalVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Tambah Aset / Pengingat Servis</Text>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Tambah Pengingat Barang</Text>
+              <TouchableOpacity onPress={() => setAssetModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
 
-            <Text style={styles.inputLabel}>Nama Aset</Text>
+            <Text style={styles.inputLabel}>Nama Barang</Text>
             <TextInput
               style={styles.input}
-              placeholder="Contoh: AC Kamar / Motor"
+              placeholder="Contoh: Filter Air / AC Kamar / Motor"
               value={assetName}
               onChangeText={setAssetName}
             />
 
-            <Text style={styles.inputLabel}>Jenis Aset</Text>
-            <View style={styles.typeRow}>
-              {(['VEHICLE', 'ELECTRONIC', 'OTHER'] as AssetType[]).map((t) => (
+            <Text style={styles.inputLabel}>Kategori (Pilih atau ketik sendiri)</Text>
+            <View style={styles.chipWrap}>
+              {PRESET_CATEGORIES.map((cat) => (
                 <TouchableOpacity
-                  key={t}
-                  style={[styles.typeChip, assetType === t && styles.typeChipActive]}
-                  onPress={() => setAssetType(t)}
+                  key={cat}
+                  style={[styles.typeChip, assetCategory === cat && styles.typeChipActive]}
+                  onPress={() => setAssetCategory(cat)}
                 >
                   <Text
                     style={[
                       styles.typeChipText,
-                      assetType === t && styles.typeChipTextActive,
+                      assetCategory === cat && styles.typeChipTextActive,
                     ]}
                   >
-                    {t === 'VEHICLE' ? 'Kendaraan' : t === 'ELECTRONIC' ? 'Elektronik' : 'Lainnya'}
+                    {cat}
                   </Text>
                 </TouchableOpacity>
               ))}
             </View>
-
-            {assetType === 'VEHICLE' && (
-              <>
-                <Text style={styles.inputLabel}>Odometer Saat Ini (Opsional)</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Contoh: 12500"
-                  keyboardType="numeric"
-                  value={assetOdometer}
-                  onChangeText={setAssetOdometer}
-                />
-              </>
-            )}
-
-            <Text style={styles.inputLabel}>Jadwal Servis Berikutnya (Opsional)</Text>
             <TextInput
               style={styles.input}
-              placeholder="Contoh: 3 bulan lagi / 2.000 km lagi"
-              value={assetNextService}
-              onChangeText={setAssetNextService}
+              placeholder="Atau ketik kategori kustom..."
+              value={assetCategory}
+              onChangeText={setAssetCategory}
+            />
+
+            <Text style={styles.inputLabel}>Jadwal / Pengingat</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Contoh: Cuci AC setiap 3 bulan"
+              value={assetReminder}
+              onChangeText={setAssetReminder}
             />
 
             <View style={styles.modalActions}>
@@ -399,42 +436,61 @@ export default function AssetsScreen() {
         </View>
       </Modal>
 
+      {/* Modal Tambah Dokumen */}
       <Modal visible={docModalVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Tambah Dokumen Penting</Text>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Tambah Dokumen</Text>
+              <TouchableOpacity onPress={() => setDocModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
 
             <Text style={styles.inputLabel}>Judul Dokumen</Text>
             <TextInput
               style={styles.input}
-              placeholder="Contoh: Nota Garansi Laptop"
+              placeholder="Contoh: Scan KTP / Nota Garansi Laptop"
               value={docTitle}
               onChangeText={setDocTitle}
             />
 
-            <Text style={styles.inputLabel}>Kategori</Text>
+            <Text style={styles.inputLabel}>Link Google Drive / URL (Opsional)</Text>
             <TextInput
               style={styles.input}
-              placeholder="Contoh: Garansi / Kendaraan / Identitas"
-              value={docCategory}
-              onChangeText={setDocCategory}
+              placeholder="https://drive.google.com/..."
+              autoCapitalize="none"
+              value={docLink}
+              onChangeText={setDocLink}
             />
 
-            <Text style={styles.inputLabel}>Nomor Referensi</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Contoh: INV-2026-001"
-              value={docRef}
-              onChangeText={setDocRef}
-            />
+            <TouchableOpacity style={styles.uploadPhotoBtn} onPress={handlePickImage}>
+              <Ionicons name="image-outline" size={18} color="#2563EB" />
+              <Text style={styles.uploadPhotoText}>
+                {docImageUri ? 'Foto Terpilih (Ganti)' : 'Lampirkan Foto dari Galeri'}
+              </Text>
+            </TouchableOpacity>
 
-            <Text style={styles.inputLabel}>Tanggal Kedaluwarsa</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Contoh: 12 Des 2027"
-              value={docExpiry}
-              onChangeText={setDocExpiry}
-            />
+            <View style={styles.rowInputs}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Kategori</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Garansi / Pribadi"
+                  value={docCategory}
+                  onChangeText={setDocCategory}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Kedaluwarsa</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Contoh: Des 2027"
+                  value={docExpiry}
+                  onChangeText={setDocExpiry}
+                />
+              </View>
+            </View>
 
             <View style={styles.modalActions}>
               <TouchableOpacity
@@ -484,15 +540,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 2,
   },
   sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
   addButton: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#2563EB',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderRadius: 10,
     gap: 4,
   },
@@ -507,6 +562,16 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     gap: 12,
   },
+  docCard: {
+    backgroundColor: '#FFFFFF',
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 10,
+  },
+  docTopRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  docThumbnail: { width: 46, height: 46, borderRadius: 10 },
   iconBox: {
     width: 44,
     height: 44,
@@ -518,22 +583,38 @@ const styles = StyleSheet.create({
   info: { flex: 1, gap: 2 },
   cardTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
   cardSub: { fontSize: 12, color: '#475569' },
-  metaText: { fontSize: 11, color: '#64748B' },
-  expiryText: { fontSize: 11, fontWeight: '600', color: '#B45309', marginTop: 2 },
-  hintText: { fontSize: 11, color: '#94A3B8', textAlign: 'center', marginTop: 6 },
+  metaText: { fontSize: 11, color: '#2563EB', fontWeight: '600' },
+  expiryText: { fontSize: 11, fontWeight: '600', color: '#B45309' },
+  deleteBtn: { padding: 6 },
+  openLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EFF6FF',
+    paddingVertical: 8,
+    borderRadius: 10,
+    gap: 6,
+  },
+  openLinkText: { color: '#2563EB', fontWeight: '600', fontSize: 12 },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'center',
-    padding: 20,
+    justifyContent: 'flex-end',
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     padding: 20,
     gap: 8,
   },
-  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A', marginBottom: 4 },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A' },
   inputLabel: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 2 },
   input: {
     borderWidth: 1,
@@ -542,23 +623,38 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
+    backgroundColor: '#F8FAFC',
   },
-  typeRow: { flexDirection: 'row', gap: 8 },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   typeChip: {
-    flex: 1,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    alignItems: 'center',
   },
   typeChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
-  typeChipText: { fontSize: 12, fontWeight: '600', color: '#334155' },
+  typeChipText: { fontSize: 11, fontWeight: '600', color: '#334155' },
   typeChipTextActive: { color: '#FFFFFF' },
+  uploadPhotoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    borderStyle: 'dashed',
+    backgroundColor: '#EFF6FF',
+    paddingVertical: 10,
+    borderRadius: 10,
+    marginTop: 4,
+  },
+  uploadPhotoText: { color: '#2563EB', fontWeight: '600', fontSize: 13 },
+  rowInputs: { flexDirection: 'row', gap: 10 },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  modalBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
   cancelBtn: { backgroundColor: '#F1F5F9' },
   cancelBtnText: { color: '#475569', fontWeight: '600' },
   saveBtn: { backgroundColor: '#2563EB' },
-  saveBtnText: { color: '#FFFFFF', fontWeight: '600' },
+  saveBtnText: { color: '#FFFFFF', fontWeight: '700' },
 });
