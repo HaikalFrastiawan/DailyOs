@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiRequest } from '../../services/api';
 
 type TransactionType = 'INCOME' | 'EXPENSE';
 
@@ -70,15 +71,32 @@ export default function FinanceScreen() {
   const [amount, setAmount] = useState('');
   const [notes, setNotes] = useState('');
 
+  // Ambil data dari MySQL saat halaman dibuka (fallback ke AsyncStorage jika offline)
   useEffect(() => {
     const loadTransactions = async () => {
       try {
+        const data = await apiRequest<any[]>('/transactions');
+        const mapped: Transaction[] = data.map((item) => ({
+          id: item.id,
+          type: item.type,
+          category: item.category,
+          amount: Number(item.amount),
+          notes: item.notes || '-',
+          date: item.transaction_date
+            ? new Date(item.transaction_date).toLocaleDateString('id-ID', {
+                day: 'numeric',
+                month: 'short',
+              })
+            : 'Hari ini',
+        }));
+        setTransactions(mapped);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
+      } catch (e) {
+        console.log('Backend belum terjangkau, memakai data lokal:', e);
         const saved = await AsyncStorage.getItem(STORAGE_KEY);
         if (saved) {
           setTransactions(JSON.parse(saved));
         }
-      } catch (e) {
-        console.log('Gagal memuat transaksi:', e);
       }
     };
     loadTransactions();
@@ -106,27 +124,46 @@ export default function FinanceScreen() {
     setCategory(selected === 'EXPENSE' ? 'Makan & Minum' : 'Gaji / Uang Saku');
   };
 
-  const handleAddTransaction = () => {
+  const handleAddTransaction = async () => {
     const numericAmount = parseFloat(amount.replace(/[^0-9]/g, ''));
     if (!numericAmount || numericAmount <= 0) {
       Alert.alert('Nominal tidak valid', 'Masukkan nominal lebih dari 0.');
       return;
     }
 
-    const newTx: Transaction = {
-      id: Date.now(),
-      type,
-      category,
-      amount: numericAmount,
-      notes: notes.trim() || '-',
-      date: new Date().toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'short',
-      }),
-    };
+    try {
+      const created = await apiRequest<any>('/transactions', {
+        method: 'POST',
+        body: JSON.stringify({
+          type,
+          category,
+          amount: numericAmount,
+          notes: notes.trim() || '-',
+        }),
+      });
 
-    saveTransactions([newTx, ...transactions]);
-    setModalVisible(false);
+      const newTx: Transaction = {
+        id: created.id,
+        type: created.type,
+        category: created.category,
+        amount: Number(created.amount),
+        notes: created.notes || '-',
+        date: new Date().toLocaleDateString('id-ID', {
+          day: 'numeric',
+          month: 'short',
+        }),
+      };
+
+      const updated = [newTx, ...transactions];
+      await saveTransactions(updated);
+      setModalVisible(false);
+    } catch (e) {
+      Alert.alert(
+        'Gagal menyimpan ke server',
+        'Pastikan backend Express sedang berjalan dan IP sudah benar.'
+      );
+      console.log('Error POST transaction:', e);
+    }
   };
 
   const handleDelete = (id: number) => {
@@ -135,7 +172,15 @@ export default function FinanceScreen() {
       {
         text: 'Hapus',
         style: 'destructive',
-        onPress: () => saveTransactions(transactions.filter((t) => t.id !== id)),
+        onPress: async () => {
+          try {
+            await apiRequest(`/transactions/${id}`, { method: 'DELETE' });
+            await saveTransactions(transactions.filter((t) => t.id !== id));
+          } catch (e) {
+            Alert.alert('Gagal menghapus', 'Tidak dapat terhubung ke server.');
+            console.log('Error DELETE transaction:', e);
+          }
+        },
       },
     ]);
   };

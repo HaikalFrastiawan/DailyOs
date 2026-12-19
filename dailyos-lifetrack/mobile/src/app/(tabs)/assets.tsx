@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiRequest } from '../../services/api';
 
 type AssetTab = 'GARAGE' | 'VAULT';
 type AssetType = 'VEHICLE' | 'ELECTRONIC' | 'OTHER';
@@ -22,7 +23,6 @@ interface AssetItem {
   type: AssetType;
   nextService: string;
   odometer?: string;
-  notes?: string;
 }
 
 interface DocumentItem {
@@ -36,61 +36,17 @@ interface DocumentItem {
 const ASSETS_STORAGE_KEY = '@dailyos_assets';
 const DOCS_STORAGE_KEY = '@dailyos_documents';
 
-const INITIAL_ASSETS: AssetItem[] = [
-  {
-    id: 1,
-    name: 'Motor Honda Vario 160',
-    type: 'VEHICLE',
-    nextService: '450 km lagi (Ganti Oli)',
-    odometer: '12.550 km',
-    notes: 'Rutin tiap 2.000 km',
-  },
-  {
-    id: 2,
-    name: 'Laptop Kerja / Kuliah',
-    type: 'ELECTRONIC',
-    nextService: '2 bulan lagi (Cleaning Fan & Thermal Paste)',
-    notes: 'Servis tiap 12 bulan',
-  },
-];
-
-const INITIAL_DOCS: DocumentItem[] = [
-  {
-    id: 1,
-    title: 'STNK Motor Vario',
-    category: 'Kendaraan',
-    referenceNumber: 'B 1234 XYZ',
-    expiryDate: '5 hari lagi',
-  },
-  {
-    id: 2,
-    title: 'SIM C',
-    category: 'Identitas',
-    referenceNumber: '9901-XXXX-XXXX',
-    expiryDate: '12 Agt 2028',
-  },
-  {
-    id: 3,
-    title: 'Kartu Mahasiswa',
-    category: 'Pendidikan',
-    referenceNumber: '2024010045',
-    expiryDate: 'Aktif',
-  },
-];
-
 export default function AssetsScreen() {
   const [activeTab, setActiveTab] = useState<AssetTab>('GARAGE');
-  const [assets, setAssets] = useState<AssetItem[]>(INITIAL_ASSETS);
-  const [docs, setDocs] = useState<DocumentItem[]>(INITIAL_DOCS);
+  const [assets, setAssets] = useState<AssetItem[]>([]);
+  const [docs, setDocs] = useState<DocumentItem[]>([]);
 
-  // State Modal Aset
   const [assetModalVisible, setAssetModalVisible] = useState(false);
   const [assetName, setAssetName] = useState('');
   const [assetType, setAssetType] = useState<AssetType>('VEHICLE');
   const [assetOdometer, setAssetOdometer] = useState('');
   const [assetNextService, setAssetNextService] = useState('');
 
-  // State Modal Dokumen
   const [docModalVisible, setDocModalVisible] = useState(false);
   const [docTitle, setDocTitle] = useState('');
   const [docCategory, setDocCategory] = useState('');
@@ -100,12 +56,37 @@ export default function AssetsScreen() {
   useEffect(() => {
     const loadData = async () => {
       try {
+        const [assetsData, docsData] = await Promise.all([
+          apiRequest<any[]>('/assets'),
+          apiRequest<any[]>('/documents'),
+        ]);
+
+        const mappedAssets: AssetItem[] = assetsData.map((a) => ({
+          id: a.id,
+          name: a.name,
+          type: a.type,
+          odometer: a.current_odometer ? `${a.current_odometer} km` : undefined,
+          nextService: 'Terjadwal',
+        }));
+
+        const mappedDocs: DocumentItem[] = docsData.map((d) => ({
+          id: d.id,
+          title: d.title,
+          category: d.category,
+          referenceNumber: d.reference_number || '-',
+          expiryDate: d.expiry_date ? d.expiry_date.slice(0, 10) : 'Tidak ada',
+        }));
+
+        setAssets(mappedAssets);
+        setDocs(mappedDocs);
+        await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(mappedAssets));
+        await AsyncStorage.setItem(DOCS_STORAGE_KEY, JSON.stringify(mappedDocs));
+      } catch (e) {
+        console.log('Backend belum terjangkau, memakai data lokal:', e);
         const savedAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
         const savedDocs = await AsyncStorage.getItem(DOCS_STORAGE_KEY);
         if (savedAssets) setAssets(JSON.parse(savedAssets));
         if (savedDocs) setDocs(JSON.parse(savedDocs));
-      } catch (e) {
-        console.log('Gagal memuat data aset/dokumen:', e);
       }
     };
     loadData();
@@ -129,43 +110,114 @@ export default function AssetsScreen() {
     }
   };
 
-  const handleAddAsset = () => {
-    if (!assetName.trim() || !assetNextService.trim()) {
-      Alert.alert('Input kurang', 'Isi nama aset dan jadwal servis berikutnya.');
+  const handleAddAsset = async () => {
+    if (!assetName.trim()) {
+      Alert.alert('Input kurang', 'Isi nama aset terlebih dahulu.');
       return;
     }
-    const newItem: AssetItem = {
-      id: Date.now(),
-      name: assetName.trim(),
-      type: assetType,
-      odometer: assetType === 'VEHICLE' ? assetOdometer.trim() || '-' : undefined,
-      nextService: assetNextService.trim(),
-    };
-    saveAssets([newItem, ...assets]);
-    setAssetName('');
-    setAssetOdometer('');
-    setAssetNextService('');
-    setAssetModalVisible(false);
+
+    try {
+      const odoNumber = assetOdometer ? parseInt(assetOdometer.replace(/[^0-9]/g, ''), 10) : null;
+      const created = await apiRequest<any>('/assets', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: assetName.trim(),
+          type: assetType,
+          current_odometer: assetType === 'VEHICLE' && odoNumber ? odoNumber : null,
+        }),
+      });
+
+      const newItem: AssetItem = {
+        id: created.id,
+        name: created.name,
+        type: created.type,
+        odometer: created.current_odometer ? `${created.current_odometer} km` : undefined,
+        nextService: assetNextService.trim() || 'Terjadwal',
+      };
+
+      await saveAssets([newItem, ...assets]);
+      setAssetName('');
+      setAssetOdometer('');
+      setAssetNextService('');
+      setAssetModalVisible(false);
+    } catch (e) {
+      Alert.alert('Gagal menyimpan aset', 'Pastikan backend Express sedang berjalan.');
+      console.log('Error POST asset:', e);
+    }
   };
 
-  const handleAddDoc = () => {
+  const handleDeleteAsset = (id: number) => {
+    Alert.alert('Hapus Aset', 'Yakin ingin menghapus aset ini?', [
+      { text: 'Batal', style: 'cancel' },
+      {
+        text: 'Hapus',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiRequest(`/assets/${id}`, { method: 'DELETE' });
+            await saveAssets(assets.filter((a) => a.id !== id));
+          } catch (e) {
+            Alert.alert('Gagal menghapus', 'Tidak dapat terhubung ke server.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleAddDoc = async () => {
     if (!docTitle.trim()) {
       Alert.alert('Input kurang', 'Isi judul dokumen terlebih dahulu.');
       return;
     }
-    const newDoc: DocumentItem = {
-      id: Date.now(),
-      title: docTitle.trim(),
-      category: docCategory.trim() || 'Umum',
-      referenceNumber: docRef.trim() || '-',
-      expiryDate: docExpiry.trim() || 'Tidak ada',
-    };
-    saveDocs([newDoc, ...docs]);
-    setDocTitle('');
-    setDocCategory('');
-    setDocRef('');
-    setDocExpiry('');
-    setDocModalVisible(false);
+
+    try {
+      const created = await apiRequest<any>('/documents', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: docTitle.trim(),
+          category: docCategory.trim() || 'Umum',
+          reference_number: docRef.trim() || null,
+          file_uri: '',
+          expiry_date: null,
+        }),
+      });
+
+      const newDoc: DocumentItem = {
+        id: created.id,
+        title: created.title,
+        category: created.category,
+        referenceNumber: created.reference_number || '-',
+        expiryDate: docExpiry.trim() || 'Tidak ada',
+      };
+
+      await saveDocs([newDoc, ...docs]);
+      setDocTitle('');
+      setDocCategory('');
+      setDocRef('');
+      setDocExpiry('');
+      setDocModalVisible(false);
+    } catch (e) {
+      Alert.alert('Gagal menyimpan dokumen', 'Pastikan backend Express sedang berjalan.');
+      console.log('Error POST document:', e);
+    }
+  };
+
+  const handleDeleteDoc = (id: number) => {
+    Alert.alert('Hapus Dokumen', 'Yakin ingin menghapus dokumen ini?', [
+      { text: 'Batal', style: 'cancel' },
+      {
+        text: 'Hapus',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiRequest(`/documents/${id}`, { method: 'DELETE' });
+            await saveDocs(docs.filter((d) => d.id !== id));
+          } catch (e) {
+            Alert.alert('Gagal menghapus', 'Tidak dapat terhubung ke server.');
+          }
+        },
+      },
+    ]);
   };
 
   const getAssetIcon = (type: AssetType) => {
@@ -176,7 +228,6 @@ export default function AssetsScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Segmented Tab */}
       <View style={styles.segmentContainer}>
         <TouchableOpacity
           style={[styles.segmentBtn, activeTab === 'GARAGE' && styles.segmentActive]}
@@ -222,7 +273,11 @@ export default function AssetsScreen() {
             </View>
 
             {assets.map((item) => (
-              <View key={item.id} style={styles.card}>
+              <TouchableOpacity
+                key={item.id}
+                style={styles.card}
+                onLongPress={() => handleDeleteAsset(item.id)}
+              >
                 <View style={styles.iconBox}>
                   <Ionicons name={getAssetIcon(item.type)} size={22} color="#2563EB" />
                 </View>
@@ -233,7 +288,7 @@ export default function AssetsScreen() {
                     <Text style={styles.metaText}>Odometer: {item.odometer}</Text>
                   ) : null}
                 </View>
-              </View>
+              </TouchableOpacity>
             ))}
           </>
         ) : (
@@ -250,7 +305,11 @@ export default function AssetsScreen() {
             </View>
 
             {docs.map((doc) => (
-              <View key={doc.id} style={styles.card}>
+              <TouchableOpacity
+                key={doc.id}
+                style={styles.card}
+                onLongPress={() => handleDeleteDoc(doc.id)}
+              >
                 <View style={[styles.iconBox, { backgroundColor: '#D1FAE5' }]}>
                   <Ionicons name="document-text-outline" size={22} color="#059669" />
                 </View>
@@ -261,13 +320,13 @@ export default function AssetsScreen() {
                   </Text>
                   <Text style={styles.expiryText}>Kedaluwarsa: {doc.expiryDate}</Text>
                 </View>
-              </View>
+              </TouchableOpacity>
             ))}
           </>
         )}
+        <Text style={styles.hintText}>Tekan & tahan item untuk menghapus</Text>
       </ScrollView>
 
-      {/* Modal Tambah Aset */}
       <Modal visible={assetModalVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
@@ -306,14 +365,15 @@ export default function AssetsScreen() {
                 <Text style={styles.inputLabel}>Odometer Saat Ini (Opsional)</Text>
                 <TextInput
                   style={styles.input}
-                  placeholder="Contoh: 12.500 km"
+                  placeholder="Contoh: 12500"
+                  keyboardType="numeric"
                   value={assetOdometer}
                   onChangeText={setAssetOdometer}
                 />
               </>
             )}
 
-            <Text style={styles.inputLabel}>Jadwal Servis Berikutnya</Text>
+            <Text style={styles.inputLabel}>Jadwal Servis Berikutnya (Opsional)</Text>
             <TextInput
               style={styles.input}
               placeholder="Contoh: 3 bulan lagi / 2.000 km lagi"
@@ -339,7 +399,6 @@ export default function AssetsScreen() {
         </View>
       </Modal>
 
-      {/* Modal Tambah Dokumen */}
       <Modal visible={docModalVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
@@ -461,6 +520,7 @@ const styles = StyleSheet.create({
   cardSub: { fontSize: 12, color: '#475569' },
   metaText: { fontSize: 11, color: '#64748B' },
   expiryText: { fontSize: 11, fontWeight: '600', color: '#B45309', marginTop: 2 },
+  hintText: { fontSize: 11, color: '#94A3B8', textAlign: 'center', marginTop: 6 },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',

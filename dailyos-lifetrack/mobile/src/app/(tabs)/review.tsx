@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiRequest } from '../../services/api';
 
 interface ReviewEntry {
   id: number;
@@ -28,46 +29,47 @@ export default function ReviewScreen() {
   const [nextFocus, setNextFocus] = useState('');
   const [history, setHistory] = useState<ReviewEntry[]>([]);
 
-  // Ringkasan cepat (sementara statis sebelum ditarik dari backend)
   const [stats, setStats] = useState({
-    workoutDone: 3,
-    timeBlockPercent: 75,
-    totalExpense: 325000,
+    workoutDone: 0,
+    timeBlockPercent: 0,
+    totalExpense: 0,
   });
 
   useEffect(() => {
     const loadData = async () => {
       try {
-        const saved = await AsyncStorage.getItem(STORAGE_KEY);
-        if (saved) setHistory(JSON.parse(saved));
+        const [reviews, blocks, txs] = await Promise.all([
+          apiRequest<any[]>('/weekly-reviews'),
+          apiRequest<any[]>('/time-blocks'),
+          apiRequest<any[]>('/transactions'),
+        ]);
 
-        // Hitung ringkasan sederhana dari data AsyncStorage lokal
-        const rawBlocks = await AsyncStorage.getItem('@dailyos_time_blocks');
-        const rawTx = await AsyncStorage.getItem('@dailyos_transactions');
+        const mappedReviews: ReviewEntry[] = reviews.map((r) => ({
+          id: r.id,
+          weekLabel: `Minggu - ${r.week_start_date?.slice(0, 10) || ''}`,
+          wins: r.wins_note || '-',
+          blocker: r.blocker_note || '-',
+          nextFocus: r.next_focus_note || '-',
+        }));
+        setHistory(mappedReviews);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(mappedReviews));
 
-        let workoutDone = 0;
-        let timeBlockPercent = 0;
-        if (rawBlocks) {
-          const blocks = JSON.parse(rawBlocks);
-          const completed = blocks.filter((b: any) => b.isCompleted).length;
-          workoutDone = blocks.filter(
-            (b: any) => b.category === 'WORKOUT' && b.isCompleted
-          ).length;
-          timeBlockPercent =
-            blocks.length > 0 ? Math.round((completed / blocks.length) * 100) : 0;
-        }
+        const completed = blocks.filter((b) => Boolean(b.is_completed)).length;
+        const workoutDone = blocks.filter(
+          (b) => b.category === 'WORKOUT' && Boolean(b.is_completed)
+        ).length;
+        const timeBlockPercent =
+          blocks.length > 0 ? Math.round((completed / blocks.length) * 100) : 0;
 
-        let totalExpense = 0;
-        if (rawTx) {
-          const txs = JSON.parse(rawTx);
-          totalExpense = txs
-            .filter((t: any) => t.type === 'EXPENSE')
-            .reduce((sum: number, t: any) => sum + Number(t.amount || 0), 0);
-        }
+        const totalExpense = txs
+          .filter((t) => t.type === 'EXPENSE')
+          .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
         setStats({ workoutDone, timeBlockPercent, totalExpense });
       } catch (e) {
-        console.log('Gagal memuat data review:', e);
+        console.log('Backend belum terjangkau, memakai data lokal:', e);
+        const saved = await AsyncStorage.getItem(STORAGE_KEY);
+        if (saved) setHistory(JSON.parse(saved));
       }
     };
     loadData();
@@ -79,37 +81,44 @@ export default function ReviewScreen() {
       return;
     }
 
-    const weekLabel = new Date().toLocaleDateString('id-ID', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-
-    const newEntry: ReviewEntry = {
-      id: Date.now(),
-      weekLabel: `Minggu - ${weekLabel}`,
-      wins: wins.trim() || '-',
-      blocker: blocker.trim() || '-',
-      nextFocus: nextFocus.trim() || '-',
-    };
-
-    const updated = [newEntry, ...history];
-    setHistory(updated);
-    setWins('');
-    setBlocker('');
-    setNextFocus('');
-
     try {
+      const today = new Date().toISOString().slice(0, 10);
+      const created = await apiRequest<any>('/weekly-reviews', {
+        method: 'POST',
+        body: JSON.stringify({
+          week_start_date: today,
+          week_end_date: today,
+          total_workout_done: stats.workoutDone,
+          total_expense: stats.totalExpense,
+          wins_note: wins.trim() || '-',
+          blocker_note: blocker.trim() || '-',
+          next_focus_note: nextFocus.trim() || '-',
+        }),
+      });
+
+      const newEntry: ReviewEntry = {
+        id: created.id,
+        weekLabel: `Minggu - ${today}`,
+        wins: created.wins_note,
+        blocker: created.blocker_note,
+        nextFocus: created.next_focus_note,
+      };
+
+      const updated = [newEntry, ...history];
+      setHistory(updated);
+      setWins('');
+      setBlocker('');
+      setNextFocus('');
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      Alert.alert('Tersimpan', 'Refleksi mingguan berhasil disimpan!');
+      Alert.alert('Tersimpan', 'Refleksi mingguan berhasil disimpan ke MySQL!');
     } catch (e) {
-      console.log('Gagal menyimpan refleksi:', e);
+      Alert.alert('Gagal menyimpan', 'Pastikan backend Express sedang berjalan.');
+      console.log('Error POST weekly-review:', e);
     }
   };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Statistik Mingguan */}
       <Text style={styles.sectionTitle}>Statistik Minggu Ini</Text>
       <View style={styles.statsRow}>
         <View style={styles.statCard}>
@@ -131,7 +140,6 @@ export default function ReviewScreen() {
         </View>
       </View>
 
-      {/* Radar Minggu Depan (H-14) */}
       <View style={styles.radarCard}>
         <View style={styles.radarHeader}>
           <Ionicons name="radio-outline" size={18} color="#2563EB" />
@@ -141,7 +149,6 @@ export default function ReviewScreen() {
         <Text style={styles.radarItem}>• Ganti Oli Motor (450 km lagi)</Text>
       </View>
 
-      {/* Form Refleksi 3 Pertanyaan */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Refleksi Mingguan</Text>
 
@@ -177,7 +184,6 @@ export default function ReviewScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Riwayat Refleksi */}
       {history.length > 0 && (
         <>
           <Text style={styles.sectionTitle}>Riwayat Refleksi ({history.length})</Text>
