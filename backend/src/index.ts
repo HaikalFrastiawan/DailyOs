@@ -4,6 +4,9 @@ import dotenv from 'dotenv';
 import { db } from './db';
 import timeBlocksRouter from './routes/timeBlocks';
 import transactionsRouter from './routes/transactions';
+import assetsRouter from './routes/assets';
+import documentsRouter from './routes/documents';
+import weeklyReviewsRouter from './routes/weeklyReviews';
 
 dotenv.config();
 
@@ -26,6 +29,9 @@ app.get('/api/health', async (_req, res) => {
 // Routes API
 app.use('/api/time-blocks', timeBlocksRouter);
 app.use('/api/transactions', transactionsRouter);
+app.use('/api/assets', assetsRouter);
+app.use('/api/documents', documentsRouter);
+app.use('/api/weekly-reviews', weeklyReviewsRouter);
 
 app.listen(PORT, () => {
   console.log(`Server DailyOS berjalan di http://localhost:${PORT}`);
