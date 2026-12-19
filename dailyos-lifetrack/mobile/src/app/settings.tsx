@@ -12,6 +12,12 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  requestNotificationPermission,
+  scheduleWeeklyReviewReminder,
+  cancelAllReminders,
+  sendTestNotification,
+} from '../services/notifications';
 
 const SETTINGS_KEY = '@dailyos_settings';
 
@@ -47,14 +53,46 @@ export default function SettingsScreen() {
     }
   };
 
-  const toggleNotif = (value: boolean) => {
-    setNotifEnabled(value);
-    saveSettings({ notifEnabled: value, compactMode });
+  const toggleNotif = async (value: boolean) => {
+    if (value) {
+      const granted = await requestNotificationPermission();
+      if (!granted) {
+        Alert.alert(
+          'Izin Ditolak',
+          'Aktifkan izin notifikasi untuk Expo Go di pengaturan HP kamu terlebih dahulu.'
+        );
+        return;
+      }
+      await scheduleWeeklyReviewReminder();
+      setNotifEnabled(true);
+      saveSettings({ notifEnabled: true, compactMode });
+      Alert.alert(
+        'Pengingat Aktif',
+        'Pengingat evaluasi mingguan dijadwalkan setiap Minggu jam 20:00.'
+      );
+    } else {
+      await cancelAllReminders();
+      setNotifEnabled(false);
+      saveSettings({ notifEnabled: false, compactMode });
+    }
   };
 
   const toggleCompact = (value: boolean) => {
     setCompactMode(value);
     saveSettings({ notifEnabled, compactMode: value });
+  };
+
+  const handleTestNotif = async () => {
+    const granted = await requestNotificationPermission();
+    if (!granted) {
+      Alert.alert(
+        'Izin Diperlukan',
+        'Izinkan notifikasi terlebih dahulu untuk mencoba fitur ini.'
+      );
+      return;
+    }
+    await sendTestNotification();
+    Alert.alert('Terkirim', 'Notifikasi tes akan muncul dalam 3 detik.');
   };
 
   const handleClearCache = () => {
@@ -67,6 +105,7 @@ export default function SettingsScreen() {
           text: 'Reset',
           style: 'destructive',
           onPress: async () => {
+            await cancelAllReminders();
             await AsyncStorage.removeItem(SETTINGS_KEY);
             setNotifEnabled(true);
             setCompactMode(false);
@@ -100,11 +139,20 @@ export default function SettingsScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Notifikasi Pengingat</Text>
               <Text style={styles.rowSub}>
-                Pengingat jadwal dan evaluasi mingguan
+                Pengingat jadwal & evaluasi mingguan (Minggu 20:00)
               </Text>
             </View>
             <Switch value={notifEnabled} onValueChange={toggleNotif} />
           </View>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity style={styles.actionRow} onPress={handleTestNotif}>
+            <Ionicons name="notifications-outline" size={20} color="#2563EB" />
+            <Text style={[styles.rowTitle, { color: '#2563EB' }]}>
+              Kirim Notifikasi Tes (3 detik)
+            </Text>
+          </TouchableOpacity>
 
           <View style={styles.divider} />
 

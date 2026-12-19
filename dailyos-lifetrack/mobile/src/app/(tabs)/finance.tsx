@@ -1,153 +1,139 @@
 // src/app/(tabs)/finance.tsx
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   View,
   Text,
-  ScrollView,
   StyleSheet,
+  ScrollView,
   TouchableOpacity,
-  Modal,
   TextInput,
   Alert,
+  Modal,
+  RefreshControl,
   Keyboard,
   TouchableWithoutFeedback,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from 'expo-router';
 import { apiRequest } from '../../services/api';
-
-type TransactionType = 'INCOME' | 'EXPENSE';
+import SwipeableRow from '../../components/SwipeableRow';
 
 interface Transaction {
   id: number;
-  type: TransactionType;
-  category: string;
+  title: string;
   amount: number;
-  notes: string;
-  date: string;
+  type: 'INCOME' | 'EXPENSE';
+  category: string;
+  date?: string;
 }
 
-const STORAGE_KEY = '@dailyos_transactions';
-
-const EXPENSE_CATEGORIES = ['Makan & Minum', 'Transportasi', 'Kuliah', 'Belanja', 'Tagihan', 'Lainnya'];
-const INCOME_CATEGORIES = ['Gaji / Uang Saku', 'Freelance', 'Bonus', 'Lainnya'];
+const CATEGORIES = ['Makan', 'Transport', 'Tagihan', 'Belanja', 'Gaji', 'Lainnya'];
 
 function formatRupiah(num: number): string {
-  return 'Rp' + num.toLocaleString('id-ID');
+  return 'Rp' + Number(num || 0).toLocaleString('id-ID');
 }
 
-function formatInputNumber(raw: string): string {
-  const digits = raw.replace(/[^0-9]/g, '');
+function formatInputRupiah(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
   if (!digits) return '';
   return Number(digits).toLocaleString('id-ID');
 }
 
 export default function FinanceScreen() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Modal Tambah / Edit
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [title, setTitle] = useState('');
+  const [amountInput, setAmountInput] = useState('');
+  const [type, setType] = useState<'INCOME' | 'EXPENSE'>('EXPENSE');
+  const [category, setCategory] = useState('Makan');
 
-  const [type, setType] = useState<TransactionType>('EXPENSE');
-  const [category, setCategory] = useState('Makan & Minum');
-  const [amountDisplay, setAmountDisplay] = useState('');
-  const [notes, setNotes] = useState('');
-
-  useEffect(() => {
-    const loadTransactions = async () => {
-      try {
-        const data = await apiRequest<any[]>('/transactions');
-        const mapped: Transaction[] = data.map((item) => ({
-          id: item.id,
-          type: item.type,
-          category: item.category,
-          amount: Number(item.amount),
-          notes: item.notes || '-',
-          date: item.transaction_date
-            ? new Date(item.transaction_date).toLocaleDateString('id-ID', {
-                day: 'numeric',
-                month: 'short',
-              })
-            : 'Hari ini',
-        }));
-        setTransactions(mapped);
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
-      } catch (e) {
-        console.log('Backend belum terjangkau, memakai data lokal:', e);
-        const saved = await AsyncStorage.getItem(STORAGE_KEY);
-        if (saved) setTransactions(JSON.parse(saved));
-      }
-    };
-    loadTransactions();
+  const loadTransactions = useCallback(async () => {
+    try {
+      const data = await apiRequest<Transaction[]>('/transactions');
+      setTransactions(data);
+    } catch (e) {
+      console.log('Gagal memuat transaksi:', e);
+    }
   }, []);
 
-  const saveTransactions = async (updated: Transaction[]) => {
-    setTransactions(updated);
-    try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-    } catch (e) {
-      console.log('Gagal menyimpan transaksi:', e);
-    }
+  useFocusEffect(
+    useCallback(() => {
+      loadTransactions();
+    }, [loadTransactions])
+  );
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await loadTransactions();
+    setRefreshing(false);
   };
 
-  const handleOpenModal = () => {
+  const totalIncome = transactions
+    .filter((t) => t.type === 'INCOME')
+    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  const totalExpense = transactions
+    .filter((t) => t.type === 'EXPENSE')
+    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  const balance = totalIncome - totalExpense;
+
+  const openAddModal = () => {
+    setEditingId(null);
+    setTitle('');
+    setAmountInput('');
     setType('EXPENSE');
-    setCategory('Makan & Minum');
-    setAmountDisplay('');
-    setNotes('');
+    setCategory('Makan');
     setModalVisible(true);
   };
 
-  const handleSwitchType = (selected: TransactionType) => {
-    setType(selected);
-    setCategory(selected === 'EXPENSE' ? 'Makan & Minum' : 'Gaji / Uang Saku');
+  const openEditModal = (item: Transaction) => {
+    setEditingId(item.id);
+    setTitle(item.title);
+    setAmountInput(Number(item.amount || 0).toLocaleString('id-ID'));
+    setType(item.type);
+    setCategory(item.category || 'Lainnya');
+    setModalVisible(true);
   };
 
-  const handleAmountChange = (text: string) => {
-    setAmountDisplay(formatInputNumber(text));
-  };
-
-  const handleAddTransaction = async () => {
-    Keyboard.dismiss();
-    const numericAmount = parseInt(amountDisplay.replace(/[^0-9]/g, ''), 10);
-    if (!numericAmount || numericAmount <= 0) {
-      Alert.alert('Nominal tidak valid', 'Masukkan nominal lebih dari Rp0.');
+  const handleSave = async () => {
+    const cleanAmount = Number(amountInput.replace(/\D/g, ''));
+    if (!title.trim() || !cleanAmount) {
+      Alert.alert('Validasi', 'Judul dan nominal wajib diisi dengan benar.');
       return;
     }
 
     try {
-      const created = await apiRequest<any>('/transactions', {
-        method: 'POST',
-        body: JSON.stringify({
-          type,
-          category,
-          amount: numericAmount,
-          notes: notes.trim() || '-',
-        }),
-      });
-
-      const newTx: Transaction = {
-        id: created.id,
-        type: created.type,
-        category: created.category,
-        amount: Number(created.amount),
-        notes: created.notes || '-',
-        date: new Date().toLocaleDateString('id-ID', {
-          day: 'numeric',
-          month: 'short',
-        }),
+      const payload = {
+        title: title.trim(),
+        amount: cleanAmount,
+        type,
+        category,
       };
 
-      await saveTransactions([newTx, ...transactions]);
+      if (editingId) {
+        await apiRequest(`/transactions/${editingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiRequest('/transactions', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+
       setModalVisible(false);
+      await loadTransactions();
     } catch (e) {
-      Alert.alert('Gagal menyimpan', 'Periksa koneksi internet atau jaringan kamu.');
-      console.log('Error POST transaction:', e);
+      Alert.alert('Error', 'Gagal menyimpan transaksi ke server.');
     }
   };
 
-  const handleDelete = (id: number, cat: string) => {
-    Alert.alert('Hapus Transaksi', `Hapus transaksi "${cat}"?`, [
+  const handleDelete = (id: number) => {
+    Alert.alert('Hapus Transaksi', 'Yakin ingin menghapus transaksi ini?', [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Hapus',
@@ -155,147 +141,148 @@ export default function FinanceScreen() {
         onPress: async () => {
           try {
             await apiRequest(`/transactions/${id}`, { method: 'DELETE' });
-            await saveTransactions(transactions.filter((t) => t.id !== id));
+            await loadTransactions();
           } catch (e) {
-            Alert.alert('Gagal menghapus', 'Coba lagi beberapa saat.');
-            console.log('Error DELETE transaction:', e);
+            Alert.alert('Error', 'Gagal menghapus transaksi.');
           }
         },
       },
     ]);
   };
 
-  const totalIncome = transactions
-    .filter((t) => t.type === 'INCOME')
-    .reduce((sum, t) => sum + t.amount, 0);
-
-  const totalExpense = transactions
-    .filter((t) => t.type === 'EXPENSE')
-    .reduce((sum, t) => sum + t.amount, 0);
-
-  const balance = totalIncome - totalExpense;
-  const activeCategories = type === 'EXPENSE' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
-
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.balanceCard}>
-          <Text style={styles.balanceLabel}>SALDO BERJALAN</Text>
-          <Text style={styles.balanceAmount}>{formatRupiah(balance)}</Text>
-
-          <View style={styles.summaryRow}>
-            <View style={styles.summaryBox}>
-              <View style={styles.summaryHeader}>
-                <Ionicons name="arrow-down-circle" size={16} color="#10B981" />
-                <Text style={styles.summaryLabel}>Pemasukan</Text>
-              </View>
-              <Text style={styles.incomeText}>{formatRupiah(totalIncome)}</Text>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.summaryBox}>
-              <View style={styles.summaryHeader}>
-                <Ionicons name="arrow-up-circle" size={16} color="#EF4444" />
-                <Text style={styles.summaryLabel}>Pengeluaran</Text>
-              </View>
-              <Text style={styles.expenseText}>{formatRupiah(totalExpense)}</Text>
-            </View>
-          </View>
-        </View>
-
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
         <View style={styles.headerRow}>
-          <Text style={styles.sectionTitle}>Riwayat Transaksi</Text>
-          <TouchableOpacity style={styles.addButton} onPress={handleOpenModal}>
-            <Ionicons name="add" size={20} color="#FFFFFF" />
-            <Text style={styles.addButtonText}>Catat</Text>
+          <View>
+            <Text style={styles.title}>Keuangan</Text>
+            <Text style={styles.subtitle}>
+              Geser transaksi ke kanan untuk Edit atau Hapus
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
+            <Ionicons name="add" size={22} color="#FFFFFF" />
           </TouchableOpacity>
         </View>
 
-        {transactions.map((tx) => (
-          <View key={tx.id} style={styles.txCard}>
-            <View
-              style={[
-                styles.txIcon,
-                { backgroundColor: tx.type === 'INCOME' ? '#D1FAE5' : '#FEE2E2' },
-              ]}
-            >
-              <Ionicons
-                name={tx.type === 'INCOME' ? 'arrow-down' : 'arrow-up'}
-                size={20}
-                color={tx.type === 'INCOME' ? '#059669' : '#DC2626'}
-              />
+        {/* Ringkasan Saldo */}
+        <View style={styles.summaryCard}>
+          <Text style={styles.summaryLabel}>SALDO BERJALAN</Text>
+          <Text style={styles.summaryBalance}>{formatRupiah(balance)}</Text>
+          <View style={styles.summaryRow}>
+            <View style={styles.summaryItem}>
+              <Text style={styles.inLabel}>Pemasukan</Text>
+              <Text style={styles.inValue}>{formatRupiah(totalIncome)}</Text>
             </View>
-
-            <View style={styles.txInfo}>
-              <Text style={styles.txCategory}>{tx.category}</Text>
-              <Text style={styles.txNotes} numberOfLines={1}>
-                {tx.notes} • {tx.date}
-              </Text>
+            <View style={styles.summaryItem}>
+              <Text style={styles.outLabel}>Pengeluaran</Text>
+              <Text style={styles.outValue}>{formatRupiah(totalExpense)}</Text>
             </View>
-
-            <Text
-              style={[
-                styles.txAmount,
-                { color: tx.type === 'INCOME' ? '#059669' : '#DC2626' },
-              ]}
-            >
-              {tx.type === 'INCOME' ? '+' : '-'}
-              {formatRupiah(tx.amount)}
-            </Text>
-
-            <TouchableOpacity
-              onPress={() => handleDelete(tx.id, tx.category)}
-              style={styles.deleteBtn}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Ionicons name="trash-outline" size={17} color="#94A3B8" />
-            </TouchableOpacity>
           </View>
-        ))}
+        </View>
+
+        {transactions.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Ionicons name="wallet-outline" size={36} color="#94A3B8" />
+            <Text style={styles.emptyText}>Belum ada catatan transaksi.</Text>
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {transactions.map((item) => {
+              const isIncome = item.type === 'INCOME';
+              return (
+                <SwipeableRow
+                  key={item.id}
+                  swipeDirection="right"
+                  onEdit={() => openEditModal(item)}
+                  onDelete={() => handleDelete(item.id)}
+                >
+                  <View style={styles.card}>
+                    <View
+                      style={[
+                        styles.iconBox,
+                        { backgroundColor: isIncome ? '#D1FAE5' : '#FEE2E2' },
+                      ]}
+                    >
+                      <Ionicons
+                        name={isIncome ? 'arrow-down-outline' : 'arrow-up-outline'}
+                        size={18}
+                        color={isIncome ? '#059669' : '#DC2626'}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.cardTitle}>{item.title}</Text>
+                      <Text style={styles.cardMeta}>{item.category}</Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.amountText,
+                        { color: isIncome ? '#059669' : '#DC2626' },
+                      ]}
+                    >
+                      {isIncome ? '+' : '-'}
+                      {formatRupiah(item.amount)}
+                    </Text>
+                  </View>
+                </SwipeableRow>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
 
-      <Modal visible={modalVisible} transparent animationType="slide">
+      {/* Modal Tambah / Edit Transaksi */}
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setModalVisible(false)}
+      >
         <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-          <KeyboardAvoidingView
-            style={styles.modalOverlay}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          >
+          <View style={styles.modalOverlay}>
             <View style={styles.modalContent}>
               <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Catat Transaksi</Text>
-                <TouchableOpacity
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    setModalVisible(false);
-                  }}
-                >
+                <Text style={styles.modalTitle}>
+                  {editingId ? 'Edit Transaksi' : 'Catat Transaksi'}
+                </Text>
+                <TouchableOpacity onPress={() => setModalVisible(false)}>
                   <Ionicons name="close" size={24} color="#64748B" />
                 </TouchableOpacity>
               </View>
 
-              <View style={styles.typeToggle}>
+              <View style={styles.typeRow}>
                 <TouchableOpacity
-                  style={[styles.typeBtn, type === 'EXPENSE' && styles.typeBtnExpenseActive]}
-                  onPress={() => handleSwitchType('EXPENSE')}
+                  style={[
+                    styles.typeBtn,
+                    type === 'EXPENSE' && styles.typeBtnExpense,
+                  ]}
+                  onPress={() => setType('EXPENSE')}
                 >
                   <Text
                     style={[
-                      styles.typeBtnText,
-                      type === 'EXPENSE' && styles.typeBtnTextActive,
+                      styles.typeText,
+                      type === 'EXPENSE' && { color: '#FFFFFF' },
                     ]}
                   >
                     Pengeluaran
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={[styles.typeBtn, type === 'INCOME' && styles.typeBtnIncomeActive]}
-                  onPress={() => handleSwitchType('INCOME')}
+                  style={[
+                    styles.typeBtn,
+                    type === 'INCOME' && styles.typeBtnIncome,
+                  ]}
+                  onPress={() => setType('INCOME')}
                 >
                   <Text
                     style={[
-                      styles.typeBtnText,
-                      type === 'INCOME' && styles.typeBtnTextActive,
+                      styles.typeText,
+                      type === 'INCOME' && { color: '#FFFFFF' },
                     ]}
                   >
                     Pemasukan
@@ -303,28 +290,32 @@ export default function FinanceScreen() {
                 </TouchableOpacity>
               </View>
 
-              <View style={styles.labelRow}>
-                <Text style={styles.inputLabel}>Nominal</Text>
-                <TouchableOpacity onPress={Keyboard.dismiss}>
-                  <Text style={styles.hideKbText}>Tutup Keyboard</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.currencyInputWrapper}>
-                <Text style={styles.currencyPrefix}>Rp</Text>
-                <TextInput
-                  style={styles.currencyInput}
-                  placeholder="0"
-                  keyboardType="number-pad"
-                  returnKeyType="done"
-                  onSubmitEditing={Keyboard.dismiss}
-                  value={amountDisplay}
-                  onChangeText={handleAmountChange}
-                />
-              </View>
+              <Text style={styles.label}>Judul</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Contoh: Makan Siang"
+                placeholderTextColor="#94A3B8"
+                value={title}
+                onChangeText={setTitle}
+              />
 
-              <Text style={styles.inputLabel}>Kategori</Text>
-              <View style={styles.categoryRow}>
-                {activeCategories.map((cat) => (
+              <Text style={styles.label}>Nominal (Rp)</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="100.000"
+                placeholderTextColor="#94A3B8"
+                keyboardType="numeric"
+                value={amountInput}
+                onChangeText={(txt) => setAmountInput(formatInputRupiah(txt))}
+              />
+
+              <Text style={styles.label}>Kategori</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8, paddingVertical: 4 }}
+              >
+                {CATEGORIES.map((cat) => (
                   <TouchableOpacity
                     key={cat}
                     style={[
@@ -343,37 +334,15 @@ export default function FinanceScreen() {
                     </Text>
                   </TouchableOpacity>
                 ))}
-              </View>
+              </ScrollView>
 
-              <Text style={styles.inputLabel}>Catatan (Opsional)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Contoh: Beli makan siang"
-                returnKeyType="done"
-                onSubmitEditing={Keyboard.dismiss}
-                value={notes}
-                onChangeText={setNotes}
-              />
-
-              <View style={styles.modalActions}>
-                <TouchableOpacity
-                  style={[styles.modalBtn, styles.cancelBtn]}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    setModalVisible(false);
-                  }}
-                >
-                  <Text style={styles.cancelBtnText}>Batal</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.modalBtn, styles.saveBtn]}
-                  onPress={handleAddTransaction}
-                >
-                  <Text style={styles.saveBtnText}>Simpan</Text>
-                </TouchableOpacity>
-              </View>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
+                <Text style={styles.saveBtnText}>
+                  {editingId ? 'Simpan Perubahan' : 'Simpan Transaksi'}
+                </Text>
+              </TouchableOpacity>
             </View>
-          </KeyboardAvoidingView>
+          </View>
         </TouchableWithoutFeedback>
       </Modal>
     </View>
@@ -382,45 +351,52 @@ export default function FinanceScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
-  content: { padding: 16, gap: 12 },
-  balanceCard: {
-    backgroundColor: '#0F172A',
-    padding: 20,
-    borderRadius: 18,
-  },
-  balanceLabel: { fontSize: 11, fontWeight: '700', color: '#94A3B8', letterSpacing: 0.6 },
-  balanceAmount: { fontSize: 28, fontWeight: 'bold', color: '#FFFFFF', marginTop: 6 },
-  summaryRow: {
-    flexDirection: 'row',
-    marginTop: 18,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#1E293B',
-  },
-  summaryBox: { flex: 1 },
-  divider: { width: 1, backgroundColor: '#1E293B', marginHorizontal: 14 },
-  summaryHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  summaryLabel: { fontSize: 12, color: '#94A3B8' },
-  incomeText: { fontSize: 15, fontWeight: '700', color: '#34D399', marginTop: 4 },
-  expenseText: { fontSize: 15, fontWeight: '700', color: '#F87171', marginTop: 4 },
+  content: { padding: 16, gap: 14 },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 4,
   },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
-  addButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  title: { fontSize: 20, fontWeight: 'bold', color: '#0F172A' },
+  subtitle: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  addBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
     backgroundColor: '#2563EB',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
-    gap: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  addButtonText: { color: '#FFFFFF', fontWeight: '600', fontSize: 13 },
-  txCard: {
+  summaryCard: {
+    backgroundColor: '#0F172A',
+    borderRadius: 16,
+    padding: 18,
+    gap: 6,
+  },
+  summaryLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.6,
+  },
+  summaryBalance: { fontSize: 26, fontWeight: 'bold', color: '#FFFFFF' },
+  summaryRow: { flexDirection: 'row', gap: 16, marginTop: 8 },
+  summaryItem: { flex: 1 },
+  inLabel: { fontSize: 11, color: '#6EE7B7' },
+  inValue: { fontSize: 14, fontWeight: '700', color: '#FFFFFF', marginTop: 2 },
+  outLabel: { fontSize: 11, color: '#FCA5A5' },
+  outValue: { fontSize: 14, fontWeight: '700', color: '#FFFFFF', marginTop: 2 },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 32,
+    alignItems: 'center',
+    gap: 6,
+  },
+  emptyText: { fontSize: 14, fontWeight: '600', color: '#64748B' },
+  card: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
@@ -428,29 +404,27 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 10,
+    gap: 12,
   },
-  txIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+  iconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  txInfo: { flex: 1 },
-  txCategory: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  txNotes: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  txAmount: { fontSize: 14, fontWeight: '700' },
-  deleteBtn: { padding: 4 },
+  cardTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  cardMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  amountText: { fontSize: 14, fontWeight: '700' },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'flex-end',
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
     padding: 20,
     gap: 10,
   },
@@ -459,43 +433,21 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A' },
-  typeToggle: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  modalTitle: { fontSize: 17, fontWeight: 'bold', color: '#0F172A' },
+  typeRow: { flexDirection: 'row', gap: 10, marginVertical: 4 },
   typeBtn: {
     flex: 1,
     paddingVertical: 10,
     borderRadius: 10,
-    alignItems: 'center',
-    backgroundColor: '#F1F5F9',
-  },
-  typeBtnExpenseActive: { backgroundColor: '#EF4444' },
-  typeBtnIncomeActive: { backgroundColor: '#10B981' },
-  typeBtnText: { fontSize: 13, fontWeight: '600', color: '#475569' },
-  typeBtnTextActive: { color: '#FFFFFF' },
-  labelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  inputLabel: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 2 },
-  hideKbText: { fontSize: 12, fontWeight: '600', color: '#2563EB' },
-  currencyInputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 12,
+    alignItems: 'center',
     backgroundColor: '#F8FAFC',
-    paddingHorizontal: 14,
   },
-  currencyPrefix: { fontSize: 18, fontWeight: 'bold', color: '#0F172A', marginRight: 6 },
-  currencyInput: {
-    flex: 1,
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#0F172A',
-    paddingVertical: 12,
-  },
+  typeBtnExpense: { backgroundColor: '#DC2626', borderColor: '#DC2626' },
+  typeBtnIncome: { backgroundColor: '#059669', borderColor: '#059669' },
+  typeText: { fontSize: 13, fontWeight: '700', color: '#334155' },
+  label: { fontSize: 12, fontWeight: '700', color: '#475569', marginTop: 4 },
   input: {
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -503,23 +455,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
+    color: '#0F172A',
     backgroundColor: '#F8FAFC',
   },
-  categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   catChip: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 20,
+    backgroundColor: '#F1F5F9',
     borderWidth: 1,
-    borderColor: '#CBD5E1',
+    borderColor: '#E2E8F0',
   },
   catChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
-  catChipText: { fontSize: 12, fontWeight: '600', color: '#334155' },
+  catChipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
   catChipTextActive: { color: '#FFFFFF' },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
-  cancelBtn: { backgroundColor: '#F1F5F9' },
-  cancelBtnText: { color: '#475569', fontWeight: '600' },
-  saveBtn: { backgroundColor: '#2563EB' },
-  saveBtnText: { color: '#FFFFFF', fontWeight: '700' },
+  saveBtn: {
+    backgroundColor: '#2563EB',
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  saveBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
 });

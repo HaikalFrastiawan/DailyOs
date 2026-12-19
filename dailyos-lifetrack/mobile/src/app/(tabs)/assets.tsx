@@ -1,511 +1,341 @@
 // src/app/(tabs)/assets.tsx
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   View,
   Text,
-  ScrollView,
   StyleSheet,
+  ScrollView,
   TouchableOpacity,
-  Modal,
   TextInput,
   Alert,
+  Modal,
+  RefreshControl,
   Linking,
-  Image,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { apiRequest } from '../../services/api';
+import SwipeableRow from '../../components/SwipeableRow';
 
-type AssetTab = 'GARAGE' | 'VAULT';
-
-interface AssetItem {
+interface VaultItem {
   id: number;
-  name: string;
-  category: string;
-  nextReminder: string;
+  name?: string;
+  title?: string;
+  category?: string;
   notes?: string;
+  link_url?: string;
 }
 
-interface DocumentItem {
-  id: number;
-  title: string;
-  category: string;
-  referenceNumber: string;
-  driveLink?: string;
-  imageUri?: string;
-  expiryDate: string;
-}
-
-const ASSETS_STORAGE_KEY = '@dailyos_assets';
-const DOCS_STORAGE_KEY = '@dailyos_documents';
-
-const PRESET_CATEGORIES = ['Kendaraan', 'Elektronik', 'Rumah Tangga', 'Kesehatan', 'Lainnya'];
+const CATEGORIES = ['Elektronik', 'Kendaraan', 'Dokumen', 'Garansi', 'Lainnya'];
 
 export default function AssetsScreen() {
-  const [activeTab, setActiveTab] = useState<AssetTab>('GARAGE');
-  const [assets, setAssets] = useState<AssetItem[]>([]);
-  const [docs, setDocs] = useState<DocumentItem[]>([]);
+  const [activeTab, setActiveTab] = useState<'assets' | 'documents'>('assets');
+  const [assets, setAssets] = useState<VaultItem[]>([]);
+  const [docs, setDocs] = useState<VaultItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
 
-  // Modal Pengingat Barang
-  const [assetModalVisible, setAssetModalVisible] = useState(false);
-  const [assetName, setAssetName] = useState('');
-  const [assetCategory, setAssetCategory] = useState('Elektronik');
-  const [assetReminder, setAssetReminder] = useState('');
-  const [assetNotes, setAssetNotes] = useState('');
+  // Modal Tambah / Edit
+  const [modalVisible, setModalVisible] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('Elektronik');
+  const [notes, setNotes] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
 
-  // Modal Vault Dokumen
-  const [docModalVisible, setDocModalVisible] = useState(false);
-  const [docTitle, setDocTitle] = useState('');
-  const [docCategory, setDocCategory] = useState('Penting');
-  const [docRef, setDocRef] = useState('');
-  const [docLink, setDocLink] = useState('');
-  const [docImageUri, setDocImageUri] = useState<string | undefined>(undefined);
-  const [docExpiry, setDocExpiry] = useState('');
-
-  useEffect(() => {
-    const loadData = async () => {
-      try {
-        const [assetsData, docsData] = await Promise.all([
-          apiRequest<any[]>('/assets'),
-          apiRequest<any[]>('/documents'),
-        ]);
-
-        const mappedAssets: AssetItem[] = assetsData.map((a) => ({
-          id: a.id,
-          name: a.name,
-          category: a.type || 'Lainnya',
-          nextReminder: a.current_odometer ? `${a.current_odometer} km` : 'Terjadwal',
-        }));
-
-        const mappedDocs: DocumentItem[] = docsData.map((d) => ({
-          id: d.id,
-          title: d.title,
-          category: d.category,
-          referenceNumber: d.reference_number || '-',
-          driveLink: d.file_uri?.startsWith('http') ? d.file_uri : undefined,
-          imageUri: d.file_uri && !d.file_uri.startsWith('http') ? d.file_uri : undefined,
-          expiryDate: d.expiry_date ? d.expiry_date.slice(0, 10) : 'Tidak ada',
-        }));
-
-        setAssets(mappedAssets);
-        setDocs(mappedDocs);
-        await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(mappedAssets));
-        await AsyncStorage.setItem(DOCS_STORAGE_KEY, JSON.stringify(mappedDocs));
-      } catch (e) {
-        console.log('Memakai data lokal:', e);
-        const savedAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
-        const savedDocs = await AsyncStorage.getItem(DOCS_STORAGE_KEY);
-        if (savedAssets) setAssets(JSON.parse(savedAssets));
-        if (savedDocs) setDocs(JSON.parse(savedDocs));
-      }
-    };
-    loadData();
+  const loadData = useCallback(async () => {
+    try {
+      const [assetList, docList] = await Promise.all([
+        apiRequest<VaultItem[]>('/assets'),
+        apiRequest<VaultItem[]>('/documents'),
+      ]);
+      setAssets(assetList);
+      setDocs(docList);
+    } catch (e) {
+      console.log('Gagal memuat data assets/vault:', e);
+    }
   }, []);
 
-  const saveAssets = async (updated: AssetItem[]) => {
-    setAssets(updated);
-    await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(updated));
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData])
+  );
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await loadData();
+    setRefreshing(false);
   };
 
-  const saveDocs = async (updated: DocumentItem[]) => {
-    setDocs(updated);
-    await AsyncStorage.setItem(DOCS_STORAGE_KEY, JSON.stringify(updated));
+  const openAddModal = () => {
+    setEditingId(null);
+    setName('');
+    setCategory(activeTab === 'assets' ? 'Elektronik' : 'Dokumen');
+    setNotes('');
+    setLinkUrl('');
+    setModalVisible(true);
   };
 
-  const handlePickImage = async () => {
+  const openEditModal = (item: VaultItem) => {
+    setEditingId(item.id);
+    setName(item.name || item.title || '');
+    setCategory(item.category || 'Lainnya');
+    setNotes(item.notes || '');
+    setLinkUrl(item.link_url || '');
+    setModalVisible(true);
+  };
+
+  const pickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'],
       quality: 0.7,
     });
-    if (!result.canceled && result.assets.length > 0) {
-      setDocImageUri(result.assets[0].uri);
+    if (!result.canceled && result.assets[0]?.uri) {
+      setLinkUrl(result.assets[0].uri);
     }
   };
 
-  const handleOpenLink = async (url: string) => {
-    const formattedUrl = url.startsWith('http') ? url : `https://${url}`;
-    const supported = await Linking.canOpenURL(formattedUrl);
-    if (supported) {
-      await Linking.openURL(formattedUrl);
-    } else {
-      Alert.alert('Link tidak valid', 'Pastikan link Google Drive ditulis dengan benar.');
-    }
-  };
-
-  const handleAddAsset = async () => {
-    if (!assetName.trim()) {
-      Alert.alert('Nama kosong', 'Isi nama barang / aset terlebih dahulu.');
+  const handleSave = async () => {
+    if (!name.trim()) {
+      Alert.alert('Validasi', 'Nama/Judul wajib diisi.');
       return;
     }
 
+    const endpoint = activeTab === 'assets' ? '/assets' : '/documents';
+    const payload =
+      activeTab === 'assets'
+        ? { name: name.trim(), category, notes: notes.trim(), link_url: linkUrl.trim() }
+        : { title: name.trim(), category, notes: notes.trim(), link_url: linkUrl.trim() };
+
     try {
-      const created = await apiRequest<any>('/assets', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: assetName.trim(),
-          type: assetCategory.trim() || 'OTHER',
-          current_odometer: null,
-        }),
-      });
-
-      const newItem: AssetItem = {
-        id: created.id,
-        name: created.name,
-        category: assetCategory.trim() || 'Lainnya',
-        nextReminder: assetReminder.trim() || 'Terjadwal',
-        notes: assetNotes.trim() || undefined,
-      };
-
-      await saveAssets([newItem, ...assets]);
-      setAssetName('');
-      setAssetReminder('');
-      setAssetNotes('');
-      setAssetModalVisible(false);
+      if (editingId) {
+        await apiRequest(`${endpoint}/${editingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiRequest(endpoint, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+      setModalVisible(false);
+      await loadData();
     } catch (e) {
-      Alert.alert('Gagal menyimpan', 'Periksa koneksi internet kamu.');
-      console.log('Error POST asset:', e);
+      Alert.alert('Error', 'Gagal menyimpan data ke server.');
     }
   };
 
-  const handleDeleteAsset = (id: number, name: string) => {
-    Alert.alert('Hapus Barang', `Hapus "${name}" dari daftar pengingat?`, [
+  const handleDelete = (id: number) => {
+    const endpoint = activeTab === 'assets' ? '/assets' : '/documents';
+    Alert.alert('Hapus Item', 'Yakin ingin menghapus item ini?', [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Hapus',
         style: 'destructive',
         onPress: async () => {
           try {
-            await apiRequest(`/assets/${id}`, { method: 'DELETE' });
-            await saveAssets(assets.filter((a) => a.id !== id));
+            await apiRequest(`${endpoint}/${id}`, { method: 'DELETE' });
+            await loadData();
           } catch (e) {
-            Alert.alert('Gagal menghapus', 'Coba lagi beberapa saat.');
+            Alert.alert('Error', 'Gagal menghapus item.');
           }
         },
       },
     ]);
   };
 
-  const handleAddDoc = async () => {
-    if (!docTitle.trim()) {
-      Alert.alert('Judul kosong', 'Isi nama dokumen terlebih dahulu.');
-      return;
-    }
-
-    const finalUri = docLink.trim() || docImageUri || '';
-
-    try {
-      const created = await apiRequest<any>('/documents', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: docTitle.trim(),
-          category: docCategory.trim() || 'Umum',
-          reference_number: docRef.trim() || null,
-          file_uri: finalUri,
-          expiry_date: null,
-        }),
-      });
-
-      const newDoc: DocumentItem = {
-        id: created.id,
-        title: created.title,
-        category: created.category,
-        referenceNumber: created.reference_number || '-',
-        driveLink: docLink.trim() || undefined,
-        imageUri: docImageUri,
-        expiryDate: docExpiry.trim() || 'Tidak ada',
-      };
-
-      await saveDocs([newDoc, ...docs]);
-      setDocTitle('');
-      setDocRef('');
-      setDocLink('');
-      setDocImageUri(undefined);
-      setDocExpiry('');
-      setDocModalVisible(false);
-    } catch (e) {
-      Alert.alert('Gagal menyimpan', 'Periksa koneksi internet kamu.');
-      console.log('Error POST document:', e);
-    }
-  };
-
-  const handleDeleteDoc = (id: number, title: string) => {
-    Alert.alert('Hapus Dokumen', `Hapus "${title}" dari Vault?`, [
-      { text: 'Batal', style: 'cancel' },
-      {
-        text: 'Hapus',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await apiRequest(`/documents/${id}`, { method: 'DELETE' });
-            await saveDocs(docs.filter((d) => d.id !== id));
-          } catch (e) {
-            Alert.alert('Gagal menghapus', 'Coba lagi beberapa saat.');
-          }
-        },
-      },
-    ]);
-  };
+  const currentList = activeTab === 'assets' ? assets : docs;
 
   return (
     <View style={styles.container}>
-      <View style={styles.segmentContainer}>
-        <TouchableOpacity
-          style={[styles.segmentBtn, activeTab === 'GARAGE' && styles.segmentActive]}
-          onPress={() => setActiveTab('GARAGE')}
-        >
-          <Ionicons
-            name="notifications-outline"
-            size={16}
-            color={activeTab === 'GARAGE' ? '#2563EB' : '#64748B'}
-          />
-          <Text style={[styles.segmentText, activeTab === 'GARAGE' && styles.segmentTextActive]}>
-            Pengingat Barang
-          </Text>
-        </TouchableOpacity>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.title}>Aset & Vault</Text>
+            <Text style={styles.subtitle}>
+              Geser item ke kanan untuk Edit atau Hapus
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
+            <Ionicons name="add" size={22} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
 
-        <TouchableOpacity
-          style={[styles.segmentBtn, activeTab === 'VAULT' && styles.segmentActive]}
-          onPress={() => setActiveTab('VAULT')}
-        >
-          <Ionicons
-            name="folder-open-outline"
-            size={16}
-            color={activeTab === 'VAULT' ? '#2563EB' : '#64748B'}
-          />
-          <Text style={[styles.segmentText, activeTab === 'VAULT' && styles.segmentTextActive]}>
-            Vault Dokumen
-          </Text>
-        </TouchableOpacity>
-      </View>
+        <View style={styles.tabSwitch}>
+          <TouchableOpacity
+            style={[
+              styles.tabBtn,
+              activeTab === 'assets' && styles.tabBtnActive,
+            ]}
+            onPress={() => setActiveTab('assets')}
+          >
+            <Text
+              style={[
+                styles.tabText,
+                activeTab === 'assets' && styles.tabTextActive,
+              ]}
+            >
+              Aset ({assets.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.tabBtn,
+              activeTab === 'documents' && styles.tabBtnActive,
+            ]}
+            onPress={() => setActiveTab('documents')}
+          >
+            <Text
+              style={[
+                styles.tabText,
+                activeTab === 'documents' && styles.tabTextActive,
+              ]}
+            >
+              Dokumen ({docs.length})
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
-        {activeTab === 'GARAGE' ? (
-          <>
-            <View style={styles.headerRow}>
-              <Text style={styles.sectionTitle}>Barang & Perawatan ({assets.length})</Text>
-              <TouchableOpacity
-                style={styles.addButton}
-                onPress={() => setAssetModalVisible(true)}
-              >
-                <Ionicons name="add" size={20} color="#FFFFFF" />
-                <Text style={styles.addButtonText}>Barang</Text>
-              </TouchableOpacity>
-            </View>
-
-            {assets.map((item) => (
-              <View key={item.id} style={styles.card}>
-                <View style={styles.iconBox}>
-                  <Ionicons name="cube-outline" size={22} color="#2563EB" />
-                </View>
-                <View style={styles.info}>
-                  <Text style={styles.cardTitle}>{item.name}</Text>
-                  <Text style={styles.cardSub}>{item.category}</Text>
-                  <Text style={styles.metaText}>Pengingat: {item.nextReminder}</Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() => handleDeleteAsset(item.id, item.name)}
-                  style={styles.deleteBtn}
-                >
-                  <Ionicons name="trash-outline" size={18} color="#94A3B8" />
-                </TouchableOpacity>
-              </View>
-            ))}
-          </>
+        {currentList.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Ionicons name="folder-open-outline" size={36} color="#94A3B8" />
+            <Text style={styles.emptyText}>Belum ada data tersimpan.</Text>
+          </View>
         ) : (
-          <>
-            <View style={styles.headerRow}>
-              <Text style={styles.sectionTitle}>Dokumen Penting ({docs.length})</Text>
-              <TouchableOpacity
-                style={styles.addButton}
-                onPress={() => setDocModalVisible(true)}
+          <View style={{ gap: 10 }}>
+            {currentList.map((item) => (
+              <SwipeableRow
+                key={item.id}
+                swipeDirection="right"
+                onEdit={() => openEditModal(item)}
+                onDelete={() => handleDelete(item.id)}
               >
-                <Ionicons name="add" size={20} color="#FFFFFF" />
-                <Text style={styles.addButtonText}>Dokumen</Text>
-              </TouchableOpacity>
-            </View>
-
-            {docs.map((doc) => (
-              <View key={doc.id} style={styles.docCard}>
-                <View style={styles.docTopRow}>
-                  {doc.imageUri ? (
-                    <Image source={{ uri: doc.imageUri }} style={styles.docThumbnail} />
-                  ) : (
-                    <View style={[styles.iconBox, { backgroundColor: '#D1FAE5' }]}>
-                      <Ionicons name="document-text-outline" size={22} color="#059669" />
-                    </View>
-                  )}
-                  <View style={styles.info}>
-                    <Text style={styles.cardTitle}>{doc.title}</Text>
-                    <Text style={styles.cardSub}>
-                      {doc.category} • Ref: {doc.referenceNumber}
-                    </Text>
-                    <Text style={styles.expiryText}>Kedaluwarsa: {doc.expiryDate}</Text>
+                <View style={styles.card}>
+                  <View style={styles.iconBox}>
+                    <Ionicons
+                      name={
+                        activeTab === 'assets'
+                          ? 'construct-outline'
+                          : 'document-text-outline'
+                      }
+                      size={20}
+                      color="#2563EB"
+                    />
                   </View>
-                  <TouchableOpacity
-                    onPress={() => handleDeleteDoc(doc.id, doc.title)}
-                    style={styles.deleteBtn}
-                  >
-                    <Ionicons name="trash-outline" size={18} color="#94A3B8" />
-                  </TouchableOpacity>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>
+                      {item.name || item.title}
+                    </Text>
+                    <Text style={styles.cardMeta}>
+                      {item.category || 'Umum'}
+                      {item.notes ? ` • ${item.notes}` : ''}
+                    </Text>
+                  </View>
+                  {item.link_url ? (
+                    <TouchableOpacity
+                      onPress={() => Linking.openURL(item.link_url!)}
+                    >
+                      <Ionicons name="open-outline" size={20} color="#2563EB" />
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
-
-                {doc.driveLink ? (
-                  <TouchableOpacity
-                    style={styles.openLinkBtn}
-                    onPress={() => handleOpenLink(doc.driveLink!)}
-                  >
-                    <Ionicons name="open-outline" size={16} color="#2563EB" />
-                    <Text style={styles.openLinkText}>Buka Dokumen / Google Drive</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
+              </SwipeableRow>
             ))}
-          </>
+          </View>
         )}
       </ScrollView>
 
-      {/* Modal Tambah Barang */}
-      <Modal visible={assetModalVisible} transparent animationType="slide">
+      {/* Modal Tambah / Edit */}
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setModalVisible(false)}
+      >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Tambah Pengingat Barang</Text>
-              <TouchableOpacity onPress={() => setAssetModalVisible(false)}>
+              <Text style={styles.modalTitle}>
+                {editingId ? 'Edit Item' : 'Tambah Item Baru'}
+              </Text>
+              <TouchableOpacity onPress={() => setModalVisible(false)}>
                 <Ionicons name="close" size={24} color="#64748B" />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.inputLabel}>Nama Barang</Text>
+            <Text style={styles.label}>
+              {activeTab === 'assets' ? 'Nama Aset' : 'Judul Dokumen'}
+            </Text>
             <TextInput
               style={styles.input}
-              placeholder="Contoh: Filter Air / AC Kamar / Motor"
-              value={assetName}
-              onChangeText={setAssetName}
+              placeholder="Masukkan nama/judul..."
+              placeholderTextColor="#94A3B8"
+              value={name}
+              onChangeText={setName}
             />
 
-            <Text style={styles.inputLabel}>Kategori (Pilih atau ketik sendiri)</Text>
-            <View style={styles.chipWrap}>
-              {PRESET_CATEGORIES.map((cat) => (
+            <Text style={styles.label}>Kategori</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 8, paddingVertical: 4 }}
+            >
+              {CATEGORIES.map((cat) => (
                 <TouchableOpacity
                   key={cat}
-                  style={[styles.typeChip, assetCategory === cat && styles.typeChipActive]}
-                  onPress={() => setAssetCategory(cat)}
+                  style={[
+                    styles.catChip,
+                    category === cat && styles.catChipActive,
+                  ]}
+                  onPress={() => setCategory(cat)}
                 >
                   <Text
                     style={[
-                      styles.typeChipText,
-                      assetCategory === cat && styles.typeChipTextActive,
+                      styles.catChipText,
+                      category === cat && styles.catChipTextActive,
                     ]}
                   >
                     {cat}
                   </Text>
                 </TouchableOpacity>
               ))}
-            </View>
+            </ScrollView>
+
+            <Text style={styles.label}>Catatan</Text>
             <TextInput
               style={styles.input}
-              placeholder="Atau ketik kategori kustom..."
-              value={assetCategory}
-              onChangeText={setAssetCategory}
+              placeholder="Opsional..."
+              placeholderTextColor="#94A3B8"
+              value={notes}
+              onChangeText={setNotes}
             />
 
-            <Text style={styles.inputLabel}>Jadwal / Pengingat</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Contoh: Cuci AC setiap 3 bulan"
-              value={assetReminder}
-              onChangeText={setAssetReminder}
-            />
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelBtn]}
-                onPress={() => setAssetModalVisible(false)}
-              >
-                <Text style={styles.cancelBtnText}>Batal</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
-                onPress={handleAddAsset}
-              >
-                <Text style={styles.saveBtnText}>Simpan</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Modal Tambah Dokumen */}
-      <Modal visible={docModalVisible} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Tambah Dokumen</Text>
-              <TouchableOpacity onPress={() => setDocModalVisible(false)}>
-                <Ionicons name="close" size={24} color="#64748B" />
+            <Text style={styles.label}>Link Google Drive / Foto</Text>
+            <View style={styles.linkRow}>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                placeholder="https://drive.google.com/..."
+                placeholderTextColor="#94A3B8"
+                value={linkUrl}
+                onChangeText={setLinkUrl}
+              />
+              <TouchableOpacity style={styles.pickBtn} onPress={pickImage}>
+                <Ionicons name="image-outline" size={20} color="#2563EB" />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.inputLabel}>Judul Dokumen</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Contoh: Scan KTP / Nota Garansi Laptop"
-              value={docTitle}
-              onChangeText={setDocTitle}
-            />
-
-            <Text style={styles.inputLabel}>Link Google Drive / URL (Opsional)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="https://drive.google.com/..."
-              autoCapitalize="none"
-              value={docLink}
-              onChangeText={setDocLink}
-            />
-
-            <TouchableOpacity style={styles.uploadPhotoBtn} onPress={handlePickImage}>
-              <Ionicons name="image-outline" size={18} color="#2563EB" />
-              <Text style={styles.uploadPhotoText}>
-                {docImageUri ? 'Foto Terpilih (Ganti)' : 'Lampirkan Foto dari Galeri'}
+            <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
+              <Text style={styles.saveBtnText}>
+                {editingId ? 'Simpan Perubahan' : 'Simpan'}
               </Text>
             </TouchableOpacity>
-
-            <View style={styles.rowInputs}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.inputLabel}>Kategori</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Garansi / Pribadi"
-                  value={docCategory}
-                  onChangeText={setDocCategory}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.inputLabel}>Kedaluwarsa</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Contoh: Des 2027"
-                  value={docExpiry}
-                  onChangeText={setDocExpiry}
-                />
-              </View>
-            </View>
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelBtn]}
-                onPress={() => setDocModalVisible(false)}
-              >
-                <Text style={styles.cancelBtnText}>Batal</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
-                onPress={handleAddDoc}
-              >
-                <Text style={styles.saveBtnText}>Simpan</Text>
-              </TouchableOpacity>
-            </View>
           </View>
         </View>
       </Modal>
@@ -515,43 +345,47 @@ export default function AssetsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
-  segmentContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#E2E8F0',
-    margin: 16,
-    marginBottom: 4,
-    borderRadius: 12,
-    padding: 4,
-  },
-  segmentBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-    borderRadius: 9,
-    gap: 6,
-  },
-  segmentActive: { backgroundColor: '#FFFFFF' },
-  segmentText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
-  segmentTextActive: { color: '#2563EB' },
-  content: { padding: 16, gap: 12 },
+  content: { padding: 16, gap: 14 },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
-  addButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  title: { fontSize: 20, fontWeight: 'bold', color: '#0F172A' },
+  subtitle: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  addBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
     backgroundColor: '#2563EB',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
-    gap: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  addButtonText: { color: '#FFFFFF', fontWeight: '600', fontSize: 13 },
+  tabSwitch: {
+    flexDirection: 'row',
+    backgroundColor: '#E2E8F0',
+    borderRadius: 12,
+    padding: 4,
+  },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  tabBtnActive: { backgroundColor: '#FFFFFF' },
+  tabText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
+  tabTextActive: { color: '#0F172A', fontWeight: '700' },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 32,
+    alignItems: 'center',
+    gap: 6,
+  },
+  emptyText: { fontSize: 14, fontWeight: '600', color: '#64748B' },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -562,60 +396,35 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     gap: 12,
   },
-  docCard: {
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    gap: 10,
-  },
-  docTopRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  docThumbnail: { width: 46, height: 46, borderRadius: 10 },
   iconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#DBEAFE',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  info: { flex: 1, gap: 2 },
-  cardTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
-  cardSub: { fontSize: 12, color: '#475569' },
-  metaText: { fontSize: 11, color: '#2563EB', fontWeight: '600' },
-  expiryText: { fontSize: 11, fontWeight: '600', color: '#B45309' },
-  deleteBtn: { padding: 6 },
-  openLinkBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#EFF6FF',
-    paddingVertical: 8,
+    width: 38,
+    height: 38,
     borderRadius: 10,
-    gap: 6,
+    backgroundColor: '#EFF6FF',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  openLinkText: { color: '#2563EB', fontWeight: '600', fontSize: 12 },
+  cardTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  cardMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'flex-end',
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
     padding: 20,
-    gap: 8,
+    gap: 10,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 4,
   },
-  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A' },
-  inputLabel: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 2 },
+  modalTitle: { fontSize: 17, fontWeight: 'bold', color: '#0F172A' },
+  label: { fontSize: 12, fontWeight: '700', color: '#475569', marginTop: 4 },
   input: {
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -623,38 +432,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
+    color: '#0F172A',
     backgroundColor: '#F8FAFC',
   },
-  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  typeChip: {
-    paddingHorizontal: 10,
+  catChip: {
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 20,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  catChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  catChipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  catChipTextActive: { color: '#FFFFFF' },
+  linkRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  pickBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#CBD5E1',
-  },
-  typeChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
-  typeChipText: { fontSize: 11, fontWeight: '600', color: '#334155' },
-  typeChipTextActive: { color: '#FFFFFF' },
-  uploadPhotoBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderWidth: 1,
-    borderColor: '#93C5FD',
-    borderStyle: 'dashed',
     backgroundColor: '#EFF6FF',
-    paddingVertical: 10,
-    borderRadius: 10,
-    marginTop: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  uploadPhotoText: { color: '#2563EB', fontWeight: '600', fontSize: 13 },
-  rowInputs: { flexDirection: 'row', gap: 10 },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
-  cancelBtn: { backgroundColor: '#F1F5F9' },
-  cancelBtnText: { color: '#475569', fontWeight: '600' },
-  saveBtn: { backgroundColor: '#2563EB' },
-  saveBtnText: { color: '#FFFFFF', fontWeight: '700' },
+  saveBtn: {
+    backgroundColor: '#2563EB',
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  saveBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
 });

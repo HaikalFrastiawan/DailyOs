@@ -1,207 +1,215 @@
 // src/app/(tabs)/review.tsx
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   View,
   Text,
-  ScrollView,
   StyleSheet,
-  TextInput,
+  ScrollView,
   TouchableOpacity,
+  TextInput,
   Alert,
+  RefreshControl,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from 'expo-router';
 import { apiRequest } from '../../services/api';
+import SwipeableRow from '../../components/SwipeableRow';
 
-interface ReviewEntry {
+interface ReviewItem {
   id: number;
-  weekLabel: string;
   wins: string;
-  blocker: string;
-  nextFocus: string;
+  blockers: string;
+  next_focus: string;
+  created_at?: string;
 }
 
-const STORAGE_KEY = '@dailyos_weekly_reviews';
-
 export default function ReviewScreen() {
+  const [reviews, setReviews] = useState<ReviewItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [wins, setWins] = useState('');
-  const [blocker, setBlocker] = useState('');
+  const [blockers, setBlockers] = useState('');
   const [nextFocus, setNextFocus] = useState('');
-  const [history, setHistory] = useState<ReviewEntry[]>([]);
 
-  const [stats, setStats] = useState({
-    workoutDone: 0,
-    timeBlockPercent: 0,
-    totalExpense: 0,
-  });
-
-  useEffect(() => {
-    const loadData = async () => {
-      try {
-        const [reviews, blocks, txs] = await Promise.all([
-          apiRequest<any[]>('/weekly-reviews'),
-          apiRequest<any[]>('/time-blocks'),
-          apiRequest<any[]>('/transactions'),
-        ]);
-
-        const mappedReviews: ReviewEntry[] = reviews.map((r) => ({
-          id: r.id,
-          weekLabel: `Minggu - ${r.week_start_date?.slice(0, 10) || ''}`,
-          wins: r.wins_note || '-',
-          blocker: r.blocker_note || '-',
-          nextFocus: r.next_focus_note || '-',
-        }));
-        setHistory(mappedReviews);
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(mappedReviews));
-
-        const completed = blocks.filter((b) => Boolean(b.is_completed)).length;
-        const workoutDone = blocks.filter(
-          (b) => b.category === 'WORKOUT' && Boolean(b.is_completed)
-        ).length;
-        const timeBlockPercent =
-          blocks.length > 0 ? Math.round((completed / blocks.length) * 100) : 0;
-
-        const totalExpense = txs
-          .filter((t) => t.type === 'EXPENSE')
-          .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-
-        setStats({ workoutDone, timeBlockPercent, totalExpense });
-      } catch (e) {
-        console.log('Backend belum terjangkau, memakai data lokal:', e);
-        const saved = await AsyncStorage.getItem(STORAGE_KEY);
-        if (saved) setHistory(JSON.parse(saved));
-      }
-    };
-    loadData();
+  const loadReviews = useCallback(async () => {
+    try {
+      const data = await apiRequest<ReviewItem[]>('/weekly-reviews');
+      setReviews(data);
+    } catch (e) {
+      console.log('Gagal memuat review:', e);
+    }
   }, []);
 
-  const handleSaveReview = async () => {
-    if (!wins.trim() && !blocker.trim() && !nextFocus.trim()) {
-      Alert.alert('Form kosong', 'Isi minimal satu pertanyaan refleksi terlebih dahulu.');
+  useFocusEffect(
+    useCallback(() => {
+      loadReviews();
+    }, [loadReviews])
+  );
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await loadReviews();
+    setRefreshing(false);
+  };
+
+  const handleSave = async () => {
+    if (!wins.trim() && !blockers.trim() && !nextFocus.trim()) {
+      Alert.alert('Validasi', 'Isi minimal satu kolom evaluasi.');
       return;
     }
 
+    const payload = {
+      wins: wins.trim(),
+      blockers: blockers.trim(),
+      next_focus: nextFocus.trim(),
+    };
+
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const created = await apiRequest<any>('/weekly-reviews', {
-        method: 'POST',
-        body: JSON.stringify({
-          week_start_date: today,
-          week_end_date: today,
-          total_workout_done: stats.workoutDone,
-          total_expense: stats.totalExpense,
-          wins_note: wins.trim() || '-',
-          blocker_note: blocker.trim() || '-',
-          next_focus_note: nextFocus.trim() || '-',
-        }),
-      });
-
-      const newEntry: ReviewEntry = {
-        id: created.id,
-        weekLabel: `Minggu - ${today}`,
-        wins: created.wins_note,
-        blocker: created.blocker_note,
-        nextFocus: created.next_focus_note,
-      };
-
-      const updated = [newEntry, ...history];
-      setHistory(updated);
+      if (editingId) {
+        await apiRequest(`/weekly-reviews/${editingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiRequest('/weekly-reviews', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+      setEditingId(null);
       setWins('');
-      setBlocker('');
+      setBlockers('');
       setNextFocus('');
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
- Alert.alert('Tersimpan', 'Refleksi minggu ini berhasil disimpan.');
+      await loadReviews();
+      Alert.alert('Tersimpan', 'Evaluasi mingguan berhasil disimpan.');
     } catch (e) {
-      Alert.alert('Gagal menyimpan');
-      console.log('Error POST weekly-review:', e);
+      Alert.alert('Error', 'Gagal menyimpan evaluasi ke server.');
     }
   };
 
+  const handleEdit = (item: ReviewItem) => {
+    setEditingId(item.id);
+    setWins(item.wins || '');
+    setBlockers(item.blockers || '');
+    setNextFocus(item.next_focus || '');
+  };
+
+  const handleDelete = (id: number) => {
+    Alert.alert('Hapus Evaluasi', 'Yakin ingin menghapus catatan evaluasi ini?', [
+      { text: 'Batal', style: 'cancel' },
+      {
+        text: 'Hapus',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiRequest(`/weekly-reviews/${id}`, { method: 'DELETE' });
+            await loadReviews();
+          } catch (e) {
+            Alert.alert('Error', 'Gagal menghapus evaluasi.');
+          }
+        },
+      },
+    ]);
+  };
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.sectionTitle}>Statistik Minggu Ini</Text>
-      <View style={styles.statsRow}>
-        <View style={styles.statCard}>
-          <Ionicons name="barbell-outline" size={20} color="#10B981" />
-          <Text style={styles.statValue}>{stats.workoutDone}x</Text>
-          <Text style={styles.statLabel}>Olahraga</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Ionicons name="checkbox-outline" size={20} color="#8B5CF6" />
-          <Text style={styles.statValue}>{stats.timeBlockPercent}%</Text>
-          <Text style={styles.statLabel}>Time Block</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Ionicons name="wallet-outline" size={20} color="#EF4444" />
-          <Text style={styles.statValue}>
-            Rp{(stats.totalExpense / 1000).toFixed(0)}k
-          </Text>
-          <Text style={styles.statLabel}>Pengeluaran</Text>
-        </View>
-      </View>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+      }
+    >
+      <Text style={styles.title}>Evaluasi Mingguan</Text>
+      <Text style={styles.subtitle}>
+        Refleksi singkat untuk menjaga fokus minggu depan
+      </Text>
 
-      <View style={styles.radarCard}>
-        <View style={styles.radarHeader}>
-          <Ionicons name="radio-outline" size={18} color="#2563EB" />
-          <Text style={styles.radarTitle}>Radar Minggu Depan (H-14)</Text>
-        </View>
-        <Text style={styles.radarItem}>• STNK Motor Vario jatuh tempo 5 hari lagi</Text>
-        <Text style={styles.radarItem}>• Ganti Oli Motor (450 km lagi)</Text>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Refleksi Mingguan</Text>
-
-        <Text style={styles.inputLabel}>1. Wins (Pencapaian minggu ini)</Text>
+      <View style={styles.formCard}>
+        <Text style={styles.label}>Wins (Pencapaian Minggu Ini)</Text>
         <TextInput
-          style={styles.textarea}
-          placeholder="Apa yang berjalan lancar minggu ini?"
+          style={styles.input}
           multiline
+          placeholder="Apa yang berjalan dengan baik?"
+          placeholderTextColor="#94A3B8"
           value={wins}
           onChangeText={setWins}
         />
 
-        <Text style={styles.inputLabel}>2. Blocker (Hambatan)</Text>
+        <Text style={styles.label}>Blockers (Hambatan)</Text>
         <TextInput
-          style={styles.textarea}
-          placeholder="Apa yang menghambat atau membuat molor?"
+          style={styles.input}
           multiline
-          value={blocker}
-          onChangeText={setBlocker}
+          placeholder="Apa yang membuat terhambat?"
+          placeholderTextColor="#94A3B8"
+          value={blockers}
+          onChangeText={setBlockers}
         />
 
-        <Text style={styles.inputLabel}>3. Next Focus (Fokus minggu depan)</Text>
+        <Text style={styles.label}>Fokus Minggu Depan</Text>
         <TextInput
-          style={styles.textarea}
-          placeholder="1-3 prioritas utama minggu depan..."
+          style={styles.input}
           multiline
+          placeholder="Prioritas utama minggu depan..."
+          placeholderTextColor="#94A3B8"
           value={nextFocus}
           onChangeText={setNextFocus}
         />
 
-        <TouchableOpacity style={styles.saveBtn} onPress={handleSaveReview}>
-          <Text style={styles.saveBtnText}>Simpan Refleksi</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+          {editingId && (
+            <TouchableOpacity
+              style={styles.cancelBtn}
+              onPress={() => {
+                setEditingId(null);
+                setWins('');
+                setBlockers('');
+                setNextFocus('');
+              }}
+            >
+              <Text style={styles.cancelText}>Batal</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
+            <Text style={styles.saveBtnText}>
+              {editingId ? 'Simpan Perubahan' : 'Simpan Evaluasi'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
-      {history.length > 0 && (
-        <>
-          <Text style={styles.sectionTitle}>Riwayat Refleksi ({history.length})</Text>
-          {history.map((item) => (
-            <View key={item.id} style={styles.historyCard}>
-              <Text style={styles.historyDate}>{item.weekLabel}</Text>
-              <Text style={styles.historyText}>
-                <Text style={styles.bold}>Wins:</Text> {item.wins}
-              </Text>
-              <Text style={styles.historyText}>
-                <Text style={styles.bold}>Blocker:</Text> {item.blocker}
-              </Text>
-              <Text style={styles.historyText}>
-                <Text style={styles.bold}>Next Focus:</Text> {item.nextFocus}
-              </Text>
-            </View>
+      <Text style={styles.sectionHeader}>
+        Riwayat Evaluasi (Geser kanan untuk Edit/Hapus)
+      </Text>
+
+      {reviews.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <Ionicons name="sparkles-outline" size={32} color="#94A3B8" />
+          <Text style={styles.emptyText}>Belum ada riwayat evaluasi.</Text>
+        </View>
+      ) : (
+        <View style={{ gap: 10 }}>
+          {reviews.map((item) => (
+            <SwipeableRow
+              key={item.id}
+              swipeDirection="right"
+              onEdit={() => handleEdit(item)}
+              onDelete={() => handleDelete(item.id)}
+            >
+              <View style={styles.card}>
+                <Text style={styles.cardLabel}>Wins</Text>
+                <Text style={styles.cardText}>{item.wins || '-'}</Text>
+                <Text style={[styles.cardLabel, { marginTop: 6 }]}>Blockers</Text>
+                <Text style={styles.cardText}>{item.blockers || '-'}</Text>
+                <Text style={[styles.cardLabel, { marginTop: 6 }]}>
+                  Fokus Minggu Depan
+                </Text>
+                <Text style={styles.cardText}>{item.next_focus || '-'}</Text>
+              </View>
+            </SwipeableRow>
           ))}
-        </>
+        </View>
       )}
     </ScrollView>
   );
@@ -210,68 +218,70 @@ export default function ReviewScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
   content: { padding: 16, gap: 12 },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A', marginTop: 2 },
-  statsRow: { flexDirection: 'row', gap: 10 },
-  statCard: {
-    flex: 1,
+  title: { fontSize: 20, fontWeight: 'bold', color: '#0F172A' },
+  subtitle: { fontSize: 12, color: '#64748B', marginTop: -6 },
+  formCard: {
     backgroundColor: '#FFFFFF',
-    padding: 14,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    alignItems: 'center',
-    gap: 4,
-  },
-  statValue: { fontSize: 18, fontWeight: 'bold', color: '#0F172A' },
-  statLabel: { fontSize: 11, color: '#64748B' },
-  radarCard: {
-    backgroundColor: '#EFF6FF',
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#BFDBFE',
-    gap: 4,
-  },
-  radarHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
-  radarTitle: { fontSize: 13, fontWeight: '700', color: '#1E40AF' },
-  radarItem: { fontSize: 12, color: '#1D4ED8' },
-  card: {
-    backgroundColor: '#FFFFFF',
     padding: 16,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
     gap: 8,
   },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A', marginBottom: 2 },
-  inputLabel: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 4 },
-  textarea: {
+  label: { fontSize: 12, fontWeight: '700', color: '#334155', marginTop: 4 },
+  input: {
     borderWidth: 1,
     borderColor: '#CBD5E1',
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 13,
+    fontSize: 14,
+    color: '#0F172A',
+    backgroundColor: '#F8FAFC',
     minHeight: 56,
     textAlignVertical: 'top',
   },
   saveBtn: {
+    flex: 1,
     backgroundColor: '#2563EB',
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: 'center',
-    marginTop: 8,
   },
-  saveBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
-  historyCard: {
+  saveBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  cancelBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cancelText: { color: '#475569', fontSize: 14, fontWeight: '600' },
+  sectionHeader: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#475569',
+    marginTop: 6,
+  },
+  emptyCard: {
     backgroundColor: '#FFFFFF',
-    padding: 14,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 4,
+    padding: 28,
+    alignItems: 'center',
+    gap: 6,
   },
-  historyDate: { fontSize: 12, fontWeight: '700', color: '#2563EB', marginBottom: 2 },
-  historyText: { fontSize: 13, color: '#334155' },
-  bold: { fontWeight: '700', color: '#0F172A' },
+  emptyText: { fontSize: 14, color: '#64748B', fontWeight: '600' },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 14,
+  },
+  cardLabel: { fontSize: 11, fontWeight: '700', color: '#2563EB' },
+  cardText: { fontSize: 13, color: '#1E293B', marginTop: 2 },
 });
