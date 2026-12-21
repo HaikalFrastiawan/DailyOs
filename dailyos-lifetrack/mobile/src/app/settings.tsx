@@ -4,244 +4,146 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  TouchableOpacity,
   Switch,
   Alert,
+  TouchableOpacity,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  requestNotificationPermission,
-  scheduleWeeklyReviewReminder,
-  cancelAllReminders,
-  sendTestNotification,
-} from '../services/notifications';
+import * as LocalAuthentication from 'expo-local-authentication';
+import { useTheme } from '../context/ThemeContext';
 
-const SETTINGS_KEY = '@dailyos_settings';
+const BIOMETRIC_KEY = '@dailyos_biometric_lock';
 
 export default function SettingsScreen() {
-  const router = useRouter();
-  const [notifEnabled, setNotifEnabled] = useState(true);
-  const [compactMode, setCompactMode] = useState(false);
+  const { isDark, colors, toggleTheme } = useTheme();
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
 
   useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        const saved = await AsyncStorage.getItem(SETTINGS_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          setNotifEnabled(parsed.notifEnabled ?? true);
-          setCompactMode(parsed.compactMode ?? false);
-        }
-      } catch (e) {
-        console.log('Gagal memuat pengaturan:', e);
-      }
-    };
-    loadSettings();
+    AsyncStorage.getItem(BIOMETRIC_KEY).then((val) => {
+      if (val === 'true') setBiometricEnabled(true);
+    });
   }, []);
 
-  const saveSettings = async (next: {
-    notifEnabled: boolean;
-    compactMode: boolean;
-  }) => {
-    try {
-      await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-    } catch (e) {
-      console.log('Gagal menyimpan pengaturan:', e);
-    }
-  };
+  const handleToggleBiometric = async (nextValue: boolean) => {
+    if (nextValue) {
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
 
-  const toggleNotif = async (value: boolean) => {
-    if (value) {
-      const granted = await requestNotificationPermission();
-      if (!granted) {
+      if (!hasHardware || !isEnrolled) {
         Alert.alert(
-          'Izin Ditolak',
-          'Aktifkan izin notifikasi untuk Expo Go di pengaturan HP kamu terlebih dahulu.'
+          'Tidak Tersedia',
+          'Perangkat ini belum mengaktifkan sidik jari atau Face ID.'
         );
         return;
       }
-      await scheduleWeeklyReviewReminder();
-      setNotifEnabled(true);
-      saveSettings({ notifEnabled: true, compactMode });
-      Alert.alert(
-        'Pengingat Aktif',
-        'Pengingat evaluasi mingguan dijadwalkan setiap Minggu jam 20:00.'
-      );
-    } else {
-      await cancelAllReminders();
-      setNotifEnabled(false);
-      saveSettings({ notifEnabled: false, compactMode });
+
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Verifikasi untuk mengaktifkan Kunci Biometrik',
+      });
+
+      if (!result.success) return;
     }
+
+    setBiometricEnabled(nextValue);
+    await AsyncStorage.setItem(BIOMETRIC_KEY, String(nextValue));
   };
 
-  const toggleCompact = (value: boolean) => {
-    setCompactMode(value);
-    saveSettings({ notifEnabled, compactMode: value });
-  };
-
-  const handleTestNotif = async () => {
-    const granted = await requestNotificationPermission();
-    if (!granted) {
-      Alert.alert(
-        'Izin Diperlukan',
-        'Izinkan notifikasi terlebih dahulu untuk mencoba fitur ini.'
-      );
-      return;
+  const testBiometricNow = async () => {
+    const result = await LocalAuthentication.authenticateAsync({
+      promptMessage: 'Buka kunci DailyOS',
+    });
+    if (result.success) {
+      Alert.alert('Berhasil', 'Autentikasi biometrik terverifikasi!');
     }
-    await sendTestNotification();
-    Alert.alert('Terkirim', 'Notifikasi tes akan muncul dalam 3 detik.');
-  };
-
-  const handleClearCache = () => {
-    Alert.alert(
-      'Reset Pengaturan Lokal',
-      'Apakah kamu yakin ingin menghapus pengaturan lokal aplikasi? Data di MySQL tidak akan terhapus.',
-      [
-        { text: 'Batal', style: 'cancel' },
-        {
-          text: 'Reset',
-          style: 'destructive',
-          onPress: async () => {
-            await cancelAllReminders();
-            await AsyncStorage.removeItem(SETTINGS_KEY);
-            setNotifEnabled(true);
-            setCompactMode(false);
-            Alert.alert('Berhasil', 'Pengaturan lokal telah direset.');
-          },
-        },
-      ]
-    );
   };
 
   return (
-    <View style={styles.container}>
-      {/* Header dengan Tombol Kembali */}
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backBtn}
-          onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)')
-          }
-        >
-          <Ionicons name="arrow-back" size={22} color="#0F172A" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Pengaturan</Text>
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+      <Text style={[styles.title, { color: colors.text }]}>Pengaturan</Text>
+
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: colors.card, borderColor: colors.border },
+        ]}
+      >
+        <View style={styles.row}>
+          <View style={styles.rowLeft}>
+            <Ionicons name="moon-outline" size={20} color={colors.primary} />
+            <View>
+              <Text style={[styles.label, { color: colors.text }]}>
+                Mode Gelap (Dark Mode)
+              </Text>
+              <Text style={[styles.desc, { color: colors.subtext }]}>
+                Tersimpan otomatis di perangkat
+              </Text>
+            </View>
+          </View>
+          <Switch value={isDark} onValueChange={toggleTheme} />
+        </View>
+
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+
+        <View style={styles.row}>
+          <View style={styles.rowLeft}>
+            <Ionicons
+              name="finger-print-outline"
+              size={20}
+              color={colors.primary}
+            />
+            <View>
+              <Text style={[styles.label, { color: colors.text }]}>
+                Kunci Biometrik / Face ID
+              </Text>
+              <Text style={[styles.desc, { color: colors.subtext }]}>
+                Amankan akses aplikasi & keuangan
+              </Text>
+            </View>
+          </View>
+          <Switch value={biometricEnabled} onValueChange={handleToggleBiometric} />
+        </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>PREFERENSI</Text>
-
-          <View style={styles.row}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Notifikasi Pengingat</Text>
-              <Text style={styles.rowSub}>
-                Pengingat jadwal & evaluasi mingguan (Minggu 20:00)
-              </Text>
-            </View>
-            <Switch value={notifEnabled} onValueChange={toggleNotif} />
-          </View>
-
-          <View style={styles.divider} />
-
-          <TouchableOpacity style={styles.actionRow} onPress={handleTestNotif}>
-            <Ionicons name="notifications-outline" size={20} color="#2563EB" />
-            <Text style={[styles.rowTitle, { color: '#2563EB' }]}>
-              Kirim Notifikasi Tes (3 detik)
-            </Text>
-          </TouchableOpacity>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Tampilan Ringkas</Text>
-              <Text style={styles.rowSub}>
-                Kurangi jarak antar kartu di halaman Home
-              </Text>
-            </View>
-            <Switch value={compactMode} onValueChange={toggleCompact} />
-          </View>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>DATA & SISTEM</Text>
-
-          <TouchableOpacity style={styles.actionRow} onPress={handleClearCache}>
-            <Ionicons name="trash-outline" size={20} color="#EF4444" />
-            <Text style={[styles.rowTitle, { color: '#EF4444' }]}>
-              Reset Pengaturan Lokal
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        <Text style={styles.version}>DailyOS / LifeTrack v1.0.0</Text>
-      </ScrollView>
+      {biometricEnabled && (
+        <TouchableOpacity
+          style={[styles.testBtn, { backgroundColor: colors.primary }]}
+          onPress={testBiometricNow}
+        >
+          <Ionicons name="shield-checkmark-outline" size={18} color="#FFFFFF" />
+          <Text style={styles.testBtnText}>Uji Kunci Biometrik Sekarang</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC' },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingTop: 52,
-    paddingHorizontal: 16,
-    paddingBottom: 14,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  backBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#0F172A' },
-  content: { padding: 16, gap: 16 },
+  container: { flex: 1, padding: 16, gap: 16 },
+  title: { fontSize: 22, fontWeight: 'bold' },
   card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 16,
-    gap: 12,
-  },
-  sectionTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#94A3B8',
-    letterSpacing: 0.6,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
   },
   row: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    alignItems: 'center',
+    paddingVertical: 12,
   },
-  rowTitle: { fontSize: 15, fontWeight: '600', color: '#0F172A' },
-  rowSub: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  divider: { height: 1, backgroundColor: '#E2E8F0' },
-  actionRow: {
+  rowLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
+  label: { fontSize: 14, fontWeight: '700' },
+  desc: { fontSize: 12, marginTop: 2 },
+  divider: { height: 1 },
+  testBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 4,
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 12,
   },
-  version: {
-    textAlign: 'center',
-    fontSize: 12,
-    color: '#94A3B8',
-    marginTop: 8,
-  },
+  testBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
 });

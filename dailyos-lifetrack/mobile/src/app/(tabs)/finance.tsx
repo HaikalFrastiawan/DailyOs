@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { apiRequest } from '../../services/api';
@@ -45,6 +46,8 @@ const FILTER_CATEGORIES = [
   'Semua',
   ...Array.from(new Set([...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES])),
 ];
+
+const BUDGET_STORAGE_KEY = '@dailyos_category_budgets';
 
 const CATEGORY_COLORS: Record<string, string> = {
   Makan: '#F97316',
@@ -89,11 +92,16 @@ export default function FinanceScreen() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
+  // Budget Limit per Kategori (disimpan di AsyncStorage)
+  const [budgets, setBudgets] = useState<Record<string, number>>({});
+  const [budgetModalVisible, setBudgetModalVisible] = useState(false);
+  const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
+
   // Search & Filter
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState('Semua');
 
-  // Modal Tambah / Edit
+  // Modal Tambah / Edit Transaksi
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [title, setTitle] = useState('');
@@ -111,12 +119,20 @@ export default function FinanceScreen() {
     }
   };
 
+  const loadBudgets = useCallback(async () => {
+    try {
+      const raw = await AsyncStorage.getItem(BUDGET_STORAGE_KEY);
+      if (raw) {
+        setBudgets(JSON.parse(raw));
+      }
+    } catch (e) {
+      console.log('Gagal memuat budget:', e);
+    }
+  }, []);
+
   const loadTransactions = useCallback(async () => {
     try {
       const data = await apiRequest<Transaction[]>('/transactions');
-      if (data.length > 0) {
-        console.log('DATA TRANSAKSI DARI API:', JSON.stringify(data[0], null, 2));
-      }
       setTransactions(data);
     } catch (e) {
       console.log('Gagal memuat transaksi:', e);
@@ -126,12 +142,13 @@ export default function FinanceScreen() {
   useFocusEffect(
     useCallback(() => {
       loadTransactions();
-    }, [loadTransactions])
+      loadBudgets();
+    }, [loadTransactions, loadBudgets])
   );
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadTransactions();
+    await Promise.all([loadTransactions(), loadBudgets()]);
     setRefreshing(false);
   };
 
@@ -146,7 +163,7 @@ export default function FinanceScreen() {
   const totalFlow = totalIncome + totalExpense;
   const incomeRatio = totalFlow > 0 ? Math.round((totalIncome / totalFlow) * 100) : 50;
 
-  // Analitik Pengeluaran per Kategori
+  // Analitik Pengeluaran per Kategori + Cek Budget Limit
   const expenseBreakdown = useMemo(() => {
     const grouped: Record<string, number> = {};
     transactions
@@ -157,14 +174,32 @@ export default function FinanceScreen() {
       });
 
     return Object.entries(grouped)
-      .map(([cat, amount]) => ({
-        category: cat,
-        amount,
-        percent: totalExpense > 0 ? Math.round((amount / totalExpense) * 100) : 0,
-        color: CATEGORY_COLORS[cat] || '#64748B',
-      }))
+      .map(([cat, amount]) => {
+        const limit = budgets[cat] || 0;
+        const sharePercent = totalExpense > 0 ? Math.round((amount / totalExpense) * 100) : 0;
+        const budgetPercent = limit > 0 ? Math.round((amount / limit) * 100) : 0;
+
+        let barColor = CATEGORY_COLORS[cat] || '#64748B';
+        if (limit > 0) {
+          if (budgetPercent >= 100) barColor = '#EF4444'; // Merah: melebihi budget
+          else if (budgetPercent >= 80) barColor = '#F59E0B'; // Kuning: mendekati batas
+          else barColor = '#10B981'; // Hijau: aman
+        }
+
+        return {
+          category: cat,
+          amount,
+          limit,
+          sharePercent,
+          budgetPercent,
+          fillPercent: limit > 0 ? Math.min(budgetPercent, 100) : sharePercent,
+          color: barColor,
+          isOver: limit > 0 && budgetPercent >= 100,
+          isNear: limit > 0 && budgetPercent >= 80 && budgetPercent < 100,
+        };
+      })
       .sort((a, b) => b.amount - a.amount);
-  }, [transactions, totalExpense]);
+  }, [transactions, totalExpense, budgets]);
 
   // Data setelah Search & Filter
   const filteredTransactions = useMemo(() => {
@@ -180,7 +215,33 @@ export default function FinanceScreen() {
     });
   }, [transactions, selectedFilter, searchQuery]);
 
-  // Export CSV (menggunakan expo-file-system/legacy)
+  // Buka Modal Atur Budget
+  const openBudgetModal = () => {
+    const drafts: Record<string, string> = {};
+    EXPENSE_CATEGORIES.forEach((cat) => {
+      drafts[cat] = budgets[cat] ? Number(budgets[cat]).toLocaleString('id-ID') : '';
+    });
+    setBudgetDrafts(drafts);
+    setBudgetModalVisible(true);
+  };
+
+  // Simpan Budget ke AsyncStorage
+  const handleSaveBudgets = async () => {
+    try {
+      const parsed: Record<string, number> = {};
+      EXPENSE_CATEGORIES.forEach((cat) => {
+        const clean = Number((budgetDrafts[cat] || '').replace(/\D/g, ''));
+        if (clean > 0) parsed[cat] = clean;
+      });
+      await AsyncStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(parsed));
+      setBudgets(parsed);
+      setBudgetModalVisible(false);
+    } catch (e) {
+      Alert.alert('Error', 'Gagal menyimpan batas anggaran.');
+    }
+  };
+
+  // Export CSV
   const handleExportCSV = async () => {
     if (transactions.length === 0) {
       Alert.alert('Info', 'Belum ada transaksi untuk diekspor.');
@@ -352,19 +413,38 @@ export default function FinanceScreen() {
           </View>
         </View>
 
-        {/* Analitik Pengeluaran per Kategori */}
+        {/* Analitik Pengeluaran per Kategori & Budget Limit */}
         {expenseBreakdown.length > 0 && (
           <View style={styles.analyticsCard}>
-            <Text style={styles.analyticsTitle}>
-              Analitik Pengeluaran per Kategori
-            </Text>
-            <View style={{ gap: 10, marginTop: 8 }}>
+            <View style={styles.analyticsHeaderRow}>
+              <Text style={styles.analyticsTitle}>
+                Analitik & Budget Kategori
+              </Text>
+              <TouchableOpacity
+                style={styles.budgetBtn}
+                onPress={openBudgetModal}
+              >
+                <Ionicons name="options-outline" size={14} color="#2563EB" />
+                <Text style={styles.budgetBtnText}>Atur Budget</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ gap: 12, marginTop: 10 }}>
               {expenseBreakdown.map((item) => (
                 <View key={item.category} style={{ gap: 4 }}>
                   <View style={styles.breakdownHeader}>
-                    <Text style={styles.breakdownLabel}>{item.category}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={styles.breakdownLabel}>{item.category}</Text>
+                      {item.isOver && (
+                        <Text style={styles.badgeOver}>Melebihi Budget!</Text>
+                      )}
+                      {item.isNear && (
+                        <Text style={styles.badgeNear}>Hampir Habis</Text>
+                      )}
+                    </View>
                     <Text style={styles.breakdownValue}>
-                      {formatRupiah(item.amount)} ({item.percent}%)
+                      {item.limit > 0
+                        ? `${formatRupiah(item.amount)} / ${formatRupiah(item.limit)} (${item.budgetPercent}%)`
+                        : `${formatRupiah(item.amount)} (${item.sharePercent}%)`}
                     </Text>
                   </View>
                   <View style={styles.progressBg}>
@@ -372,7 +452,7 @@ export default function FinanceScreen() {
                       style={[
                         styles.progressFill,
                         {
-                          width: `${item.percent}%`,
+                          width: `${item.fillPercent}%`,
                           backgroundColor: item.color,
                         },
                       ]}
@@ -480,7 +560,65 @@ export default function FinanceScreen() {
         )}
       </ScrollView>
 
-      {/* Modal Tambah / Edit Transaksi (Anti-Tertutup Keyboard) */}
+      {/* Modal Atur Budget Limit */}
+      <Modal
+        visible={budgetModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setBudgetModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+            <View style={styles.modalBackdrop} />
+          </TouchableWithoutFeedback>
+
+          <View style={[styles.modalContent, { maxHeight: '80%' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Atur Budget Bulanan</Text>
+              <TouchableOpacity onPress={() => setBudgetModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.subtitle}>
+              Kosongkan jika kategori tidak memakai batas anggaran.
+            </Text>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ gap: 10, paddingVertical: 8 }}
+            >
+              {EXPENSE_CATEGORIES.map((cat) => (
+                <View key={cat} style={styles.budgetRow}>
+                  <Text style={styles.budgetCatName}>{cat}</Text>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    placeholder="Contoh: 1.500.000"
+                    placeholderTextColor="#94A3B8"
+                    keyboardType="numeric"
+                    value={budgetDrafts[cat] || ''}
+                    onChangeText={(txt) =>
+                      setBudgetDrafts((prev) => ({
+                        ...prev,
+                        [cat]: formatInputRupiah(txt),
+                      }))
+                    }
+                  />
+                </View>
+              ))}
+            </ScrollView>
+
+            <TouchableOpacity style={styles.saveBtn} onPress={handleSaveBudgets}>
+              <Text style={styles.saveBtnText}>Simpan Budget</Text>
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Tambah / Edit Transaksi */}
       <Modal
         visible={modalVisible}
         transparent
@@ -670,14 +808,47 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     padding: 16,
   },
+  analyticsHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   analyticsTitle: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  budgetBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#EFF6FF',
+  },
+  budgetBtnText: { fontSize: 11, fontWeight: '700', color: '#2563EB' },
   breakdownHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
   breakdownLabel: { fontSize: 12, fontWeight: '600', color: '#334155' },
-  breakdownValue: { fontSize: 12, fontWeight: '600', color: '#64748B' },
+  breakdownValue: { fontSize: 11, fontWeight: '600', color: '#64748B' },
+  badgeOver: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#DC2626',
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  badgeNear: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#D97706',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
   progressBg: {
     height: 7,
     backgroundColor: '#E2E8F0',
@@ -685,6 +856,17 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   progressFill: { height: '100%', borderRadius: 4 },
+  budgetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  budgetCatName: {
+    width: 90,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#334155',
+  },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -731,10 +913,7 @@ const styles = StyleSheet.create({
   cardTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
   cardMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
   amountText: { fontSize: 14, fontWeight: '700' },
-  modalOverlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
+  modalOverlay: { flex: 1, justifyContent: 'flex-end' },
   modalBackdrop: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
